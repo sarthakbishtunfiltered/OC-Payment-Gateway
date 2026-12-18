@@ -1,0 +1,30 @@
+/* Official Creations design tokens, shared by checkout and admin. */
+@font-face { font-family: 'Outfit'; src: url('/oc/outfit.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Outfit'; src: url('/oc/outfit-ext.woff2') format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0100-02FF, U+1E00-1EFF, U+20A0-20CF; }
+:root {
+  --paper: #FCF9F2; --ink: #1C1A1A; --muted: #625D59; --line: #E6DFD1; --card: #FFFDF8;
+  --mint: #BEE7D3; --mint-soft: #E7F5EE; --mint-deep: #1F6B4F;
+  --lilac: #E8E1F8; --amber-soft: #FBEFCF; --rose-soft: #F8E1DC; --rose-deep: #8E3022;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.55 'Outfit', system-ui, sans-serif; }
+h1, h2, h3 { line-height: 1.12; margin: 0; letter-spacing: -0.02em; }
+p { margin: 0; }
+a { color: var(--mint-deep); }
+button, input, select, textarea { font: inherit; color: inherit; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 22px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--ink); color: var(--paper); font-weight: 600; cursor: pointer; text-decoration: none; transition: transform .15s ease, background .15s ease; }
+.btn:hover { transform: translateY(-1px); }
+.btn:disabled { opacity: .55; cursor: wait; transform: none; }
+.btn.quiet { background: transparent; color: var(--ink); }
+.btn.small { min-height: 36px; padding: 0 14px; font-size: 14px; }
+.field { display: grid; gap: 6px; }
+.field label { font-weight: 600; font-size: 14px; }
+.field input, .field select, .field textarea { min-height: 48px; width: 100%; padding: 10px 14px; border: 1.5px solid #CFC6B4; border-radius: 12px; background: #fff; }
+:focus-visible { outline: 3px solid var(--mint-deep); outline-offset: 2px; }
+.wordmark { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+.mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--ink); color: var(--paper); font-size: 13px; letter-spacing: 0; box-shadow: 4px 4px 0 var(--mint); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

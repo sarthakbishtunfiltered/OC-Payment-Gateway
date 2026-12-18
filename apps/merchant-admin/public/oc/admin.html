@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Payments admin · Official Creations</title>
+  <link rel="stylesheet" href="/oc/base.css">
+  <link rel="stylesheet" href="/oc/admin.css">
+</head>
+<body>
+  <header class="top">
+    <span class="wordmark"><span class="mark" aria-hidden="true">OC</span>Official Creations <em>payments admin</em></span>
+    <span id="who" class="who"></span>
+    <button class="btn quiet small" id="signout" type="button" hidden>Sign out</button>
+  </header>
+  <main>
+    <form id="login" class="card login">
+      <h1>Sign in</h1>
+      <div class="field"><label for="token">Access token</label><input id="token" type="password" autocomplete="current-password" required></div>
+      <p class="error" id="login-error" role="alert"></p>
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+    <div id="app" hidden>
+      <nav aria-label="Sections">
+        <button type="button" data-tab="payments" aria-current="page">Payments</button>
+        <button type="button" data-tab="statement">Bank statement</button>
+        <button type="button" data-tab="quotes">Quotations</button>
+        <button type="button" data-tab="settings">Settings</button>
+      </nav>
+      <p id="notice" role="status" class="notice" hidden></p>
+      <section id="view"></section>
+    </div>
+  </main>
+  <dialog id="detail" aria-label="Payment details"></dialog>
+  <script src="/oc/admin.js" type="module"></script>
+</body>
+</html>

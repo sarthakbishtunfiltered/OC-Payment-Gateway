@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#FCF9F2">
+  <title>Checkout · Official Creations</title>
+  <link rel="stylesheet" href="/oc/base.css">
+  <link rel="stylesheet" href="/oc/checkout.css">
+</head>
+<body>
+  <div class="testbar" id="testbar" hidden>Test environment. Don’t send money unless you are testing with your own account.</div>
+  <header class="top">
+    <span class="wordmark"><span class="mark" aria-hidden="true">OC</span><span id="brand">Official Creations</span></span>
+    <span class="lock">Secure checkout</span>
+  </header>
+  <main>
+    <p class="banner" id="offline" role="alert" hidden>We can’t reach the payment service. Retrying. Please don’t pay again.</p>
+    <ol class="track" id="track" aria-label="Payment progress" hidden>
+      <li>Pay</li><li>Send reference</li><li>Bank check</li><li>Confirmed</li>
+    </ol>
+    <div class="grid">
+      <section class="stage" id="stage" aria-live="polite"><h1>Loading your order…</h1></section>
+      <aside id="summary" hidden></aside>
+    </div>
+    <noscript><p class="banner">JavaScript is needed to show your payment. Please don’t pay without it.</p></noscript>
+  </main>
+  <footer>Payments to Official Creations · officialcreations.online</footer>
+  <script src="/oc/checkout.js" type="module"></script>
+</body>
+</html>

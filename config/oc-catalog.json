@@ -1,0 +1,9 @@
+{
+  "currency": "INR",
+  "categories": {
+    "digital_presence": { "label": "Digital Presence", "amountPaise": 54900 },
+    "business_operations": { "label": "Business Operations", "amountPaise": 39900 },
+    "internal_tools": { "label": "Internal Tools", "amountPaise": 34900 },
+    "products": { "label": "Products (Software & SaaS)", "amountPaise": 54900 }
+  }
+}
