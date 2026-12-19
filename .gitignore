@@ -80,3 +80,6 @@ TRACKER.md
 build/
 
 !.env.oc.example
+
+/assets/Desktop.mp4
+/assets/Mobile.mp4
