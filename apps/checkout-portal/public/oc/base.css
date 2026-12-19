@@ -24,6 +24,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .field input, .field select, .field textarea { min-height: 48px; width: 100%; padding: 10px 14px; border: 1.5px solid #CFC6B4; border-radius: 12px; background: #fff; }
 :focus-visible { outline: 3px solid var(--mint-deep); outline-offset: 2px; }
 .wordmark { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+.mark svg { width: 22px; height: 22px; display: block; }
 .mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--ink); color: var(--paper); font-size: 13px; letter-spacing: 0; box-shadow: 4px 4px 0 var(--mint); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [hidden] { display: none !important; }

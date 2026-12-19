@@ -129,7 +129,7 @@ export function createPaymentApp(customDb = null, options = {}) {
     merchantRepo,
     maxRetries: Number(process.env.WEBHOOK_MAX_RETRIES || (ocConfig ? 12 : 5)),
     ...(ocConfig ? {
-      decoratePayload: payload => ocWebhookPayload({ sessionRepo }, ocConfig, payload),
+      decoratePayload: payload => ocWebhookPayload({ sessionRepo, db }, ocConfig, payload),
       extraHeaders: ocWebhookHeaders
     } : {})
   });

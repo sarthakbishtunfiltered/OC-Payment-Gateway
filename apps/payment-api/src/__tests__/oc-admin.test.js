@@ -58,6 +58,11 @@ describe('admin payments, links and quotations', () => {
     const view = await checkout(data.checkoutUrl);
     assert.equal(view.phase, 'PAY');
     assert.equal(view.amountPaise, 34900);
+    const uri = new URL(view.upi.uri);
+    assert.equal(uri.protocol, 'upi:');
+    assert.equal(uri.searchParams.get('pa'), 'synthetic-test@examplebank');
+    assert.equal(uri.searchParams.get('am'), '349.00', 'the app opens with the exact amount');
+    assert.equal(uri.searchParams.get('cu'), 'INR');
     assert.equal(view.customer.name, 'Test Customer');
     const detail = await admin(`oc/sessions/${data.id}`);
     assert.ok(detail.data.events.some(e => e.action === 'OC_ADMIN_PAYMENT_CREATED' && e.actor === 'ADMIN'));
@@ -165,5 +170,29 @@ describe('admin payments, links and quotations', () => {
     const shown = (await admin(`oc/quotes/${quote.id}`)).data;
     assert.equal(shown.status, 'CONVERTED');
     assert.equal(shown.payment.id, (await res.json()).gatewayPaymentId);
+  });
+
+  test('an administrator can approve a payment as paid, with a reason, and only once', async () => {
+    const made = (await admin('oc/payments', { category: 'products', service: 'Product pack', customer: customer(++n) })).data;
+    assert.equal((await admin(`oc/sessions/${made.id}/approve`, { reason: 'seen in bank app' }, process.env.OC_VIEWER_TOKEN)).status, 401);
+    assert.equal((await admin(`oc/sessions/${made.id}/approve`, { reason: 'abc' })).status, 400);
+    assert.equal((await checkout(made.checkoutUrl)).phase, 'PAY', 'still unpaid after the refused attempts');
+    const ok = await admin(`oc/sessions/${made.id}/approve`, { reason: 'Credit seen in bank app, ref 123' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.status, 'CONFIRMED');
+    assert.equal((await checkout(made.checkoutUrl)).phase, 'CONFIRMED');
+    const detail = await admin(`oc/sessions/${made.id}`);
+    const entry = detail.data.events.find(e => e.action === 'OC_PAYMENT_APPROVED_MANUALLY');
+    assert.equal(entry.actor, 'ADMIN');
+    assert.match(entry.details, /Credit seen in bank app/);
+    assert.equal((await admin(`oc/sessions/${made.id}/approve`, { reason: 'again please' })).status, 409, 'a settled payment cannot be approved again');
+    assert.equal((await admin(`oc/sessions/${made.id}/receipt`)).status, 200);
+  });
+
+  test('an expired payment cannot be approved', async () => {
+    const made = (await admin('oc/payments', { category: 'products', service: 'Product pack', customer: customer(++n) })).data;
+    db.execute("UPDATE payment_sessions SET expires_at = ? WHERE id = ?", [new Date(Date.now() - 1000).toISOString(), made.id]);
+    assert.equal((await admin(`oc/sessions/${made.id}/approve`, { reason: 'paid late, I think' })).status, 409);
+    assert.equal((await admin(`oc/sessions/${made.id}`)).data.status, 'EXPIRED');
   });
 });

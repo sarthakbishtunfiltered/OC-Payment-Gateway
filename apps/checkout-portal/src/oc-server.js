@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public/oc');
-const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8' };
-const ASSETS = new Set(['base.css', 'checkout.css', 'checkout.js', 'outfit.woff2', 'outfit-ext.woff2', 'OUTFIT-LICENSE.txt']);
+const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png' };
+const ASSETS = new Set(['base.css', 'checkout.css', 'checkout.js', 'outfit.woff2', 'outfit-ext.woff2', 'OUTFIT-LICENSE.txt', 'oc-logo.png']);
 const FORWARD = ['content-type', 'content-length', 'origin', 'user-agent', 'cf-connecting-ip', 'x-oc-session', 'x-oc-timestamp', 'x-oc-nonce', 'x-oc-signature'];
 
 export const OC_SECURITY_HEADERS = Object.freeze({

@@ -232,12 +232,13 @@ function customerView(ctx, config, session, purchase) {
   };
   // With automatic verification the QR is shown only after the payer says which UPI ID will pay.
   if (phase === 'PAY' && !view.needsPayer) {
-    const upiUri = buildUpiUri({
+    // cu=INR is the standard currency field of a UPI payment link. The QR code carries the same link.
+    const upiUri = `${buildUpiUri({
       payeeVpa: snapshot.upiId,
       payeeName: snapshot.payeeName,
       amountPaise: session.amountPaise,
       transactionNote: paymentCode(session.id)
-    });
+    })}&cu=INR`;
     view.upi = { uri: upiUri, qrSvg: generateQrSvg(upiUri, 240), id: snapshot.upiId, payeeName: snapshot.payeeName };
     view.payBy = new Date(payDeadline(session, config)).toISOString();
   }

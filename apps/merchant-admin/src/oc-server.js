@@ -13,10 +13,11 @@ const FILES = {
   '/oc/admin.css': [own, 'admin.css', 'text/css; charset=utf-8'],
   '/oc/base.css': [shared, 'base.css', 'text/css; charset=utf-8'],
   '/oc/outfit.woff2': [shared, 'outfit.woff2', 'font/woff2'],
-  '/oc/outfit-ext.woff2': [shared, 'outfit-ext.woff2', 'font/woff2']
+  '/oc/outfit-ext.woff2': [shared, 'outfit-ext.woff2', 'font/woff2'],
+  '/oc/oc-logo.png': [shared, 'oc-logo.png', 'image/png']
 };
 const HEADERS = Object.freeze({
-  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',

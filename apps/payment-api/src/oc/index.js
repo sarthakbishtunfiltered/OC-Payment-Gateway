@@ -42,6 +42,13 @@ export function ocRouteGuard(req, res, pathname) {
   return true;
 }
 
+function confirmedBy(ctx, sessionId) {
+  const actions = ctx.db.query('SELECT action FROM audit_logs WHERE entity_id = ?', [sessionId]).map(row => row.action);
+  if (actions.includes('OC_PAYMENT_APPROVED_MANUALLY')) return 'ADMIN_OVERRIDE';
+  if (actions.includes('GMAIL_ALERT_RECONCILED')) return 'GMAIL_ALERT';
+  return 'BANK_STATEMENT';
+}
+
 /** Added to every webhook so the OC backend gets a stable, minimal contract. */
 export function ocWebhookPayload(ctx, config, payload) {
   const session = ctx.sessionRepo.findById(payload.paymentId);
@@ -57,6 +64,8 @@ export function ocWebhookPayload(ctx, config, payload) {
     paymentStatus: status,
     verificationStatus: payload.event === 'RECONCILED' ? 'RECONCILED' : verificationStatus(null),
     paymentReference: payload.utr || null,
+    // How the payment was verified, so the website can see an administrator's override for what it is.
+    confirmedBy: payload.event === 'RECONCILED' ? confirmedBy(ctx, session.id) : null,
     metadata: { category: session.metadata.category, service: session.metadata.service }
   };
 }

@@ -145,6 +145,31 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
     ctx.eventEmitter.emit('PAYMENT.FAILED', { paymentId: session.id, orderId: session.orderId, merchantId: session.merchantId });
   });
 
+  // Administrator confirms that the money arrived (for example after checking the bank app). This is an
+  // override of the automatic checks: it needs a written reason, is audited, and the webhook says so.
+  server.post('/api/v1/admin/oc/sessions/:id/approve', async (req, res, { id }) => {
+    if (roleOf(req) !== 'admin') return HttpServer.json(res, 403, { error: 'Administrator access is required.' });
+    const { reason } = await body(req);
+    const note = typeof reason === 'string' ? reason.trim().slice(0, 300) : '';
+    if (note.length < 5) return HttpServer.json(res, 400, { error: 'Write a reason of at least 5 characters, for example the bank reference you checked.' });
+    const purchase = store.purchase(id);
+    const session = purchase && ctx.sessionRepo.findById(id);
+    if (!session) return HttpServer.json(res, 404, { error: 'Payment not found.' });
+    const open = session.status === PaymentStatus.ACTIVE && session.expiresAt.getTime() > Date.now();
+    if (!open && session.status !== PaymentStatus.MANUAL_REVIEW) {
+      return HttpServer.json(res, 409, { error: 'Only a payment that is still open or awaiting verification can be approved. For an expired or closed one, create a new payment.' });
+    }
+    const previous = session.status;
+    if (previous === PaymentStatus.ACTIVE) ctx.sessionRepo.transitionToTerminal(id, PaymentStatus.MANUAL_REVIEW);
+    const done = ctx.sessionRepo.transitionToTerminal(id, PaymentStatus.RECONCILED);
+    if (done.status !== PaymentStatus.RECONCILED) return HttpServer.json(res, 409, { error: 'The payment could not be approved.' });
+    audit(id, 'OC_PAYMENT_APPROVED_MANUALLY', { reason: note, previousStatus: previous, amountPaise: String(session.amountPaise) });
+    ctx.eventEmitter.emit('PAYMENT.RECONCILED', {
+      paymentId: id, orderId: session.orderId, merchantId: session.merchantId, amountPaise: session.amountPaise, evidence: 'ADMIN_OVERRIDE'
+    });
+    HttpServer.json(res, 200, summary(ctx.sessionRepo.findById(id), purchase));
+  });
+
   server.post('/api/v1/admin/oc/sessions/:id/resend-webhooks', async (req, res, { id }) => {
     const result = ctx.db.execute(
       `UPDATE webhook_deliveries SET is_successful = 0, attempt_count = 0, next_retry_at = ? WHERE payment_id = ?`,

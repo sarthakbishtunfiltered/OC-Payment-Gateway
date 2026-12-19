@@ -519,4 +519,24 @@ describe('Gmail alerts confirm payments', () => {
     assert.match(receipt.note, /not a tax invoice/i);
     assert.ok(!('gst' in receipt) && !JSON.stringify(receipt).match(/GSTIN/i));
   });
+
+  test('the webhook says how a payment was confirmed: alert or administrator override', async () => {
+    const byAlert = await newSession(34900, 'internal_tools');
+    await post(alertFor(byAlert));
+    await waitFor(() => hooks.some(h => h.purchaseId === byAlert.purchaseId && h.paymentStatus === 'CONFIRMED'));
+    assert.equal(hooks.find(h => h.purchaseId === byAlert.purchaseId && h.paymentStatus === 'CONFIRMED').confirmedBy, 'GMAIL_ALERT');
+    const manual = await newSession(34900, 'internal_tools');
+    const id = (await adminGet(`oc/sessions?q=${manual.purchaseId}`)).items[0].id;
+    const res = await fetch(`${base}/api/v1/admin/oc/sessions/${id}/approve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.ADMIN_API_TOKEN}` }, body: JSON.stringify({ reason: 'Seen in bank app' })
+    });
+    assert.equal(res.status, 200);
+    await waitFor(() => hooks.some(h => h.purchaseId === manual.purchaseId && h.paymentStatus === 'CONFIRMED'));
+    const hook = hooks.find(h => h.purchaseId === manual.purchaseId && h.paymentStatus === 'CONFIRMED');
+    assert.equal(hook.confirmedBy, 'ADMIN_OVERRIDE');
+    assert.equal(hook.verificationStatus, 'RECONCILED');
+    // A late alert for an already-approved payment does not change it or confirm anything twice.
+    await post(alertFor(manual));
+    assert.equal(await phase(manual), 'CONFIRMED');
+  });
 });

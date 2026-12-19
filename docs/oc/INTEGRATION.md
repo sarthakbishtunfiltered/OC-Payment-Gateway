@@ -52,7 +52,7 @@ POST, JSON. Headers: `X-OC-Timestamp`, `X-OC-Signature = sha256=HMAC(OC_WEBHOOK_
       "amountPaise": 54900, "currency": "INR", "utr": "123456789012", "paymentReference": "OC-1A2B3C4D5E",
       "metadata": { "category": "digital_presence", "service": "Business website" }, "timestamp": 1797538800000 }
 
-Receiver MUST: verify the signature over the raw body and the timestamp (±300 s); de-duplicate on `eventId` (unique column); load its own purchase by `purchaseId` and require `amountPaise` and `currency` to equal what it authorised; fulfil **only** when `paymentStatus=CONFIRMED` and `verificationStatus=RECONCILED`; answer 2xx. Non-2xx is retried (up to 12 attempts, backoff). Other statuses are informational. Events may repeat or arrive out of order.
+Receiver MUST: verify the signature over the raw body and the timestamp (±300 s); de-duplicate on `eventId` (unique column); load its own purchase by `purchaseId` and require `amountPaise` and `currency` to equal what it authorised; fulfil **only** when `paymentStatus=CONFIRMED` and `verificationStatus=RECONCILED`; answer 2xx. Non-2xx is retried (up to 12 attempts, backoff). Other statuses are informational. The webhook also carries `confirmedBy` on a confirmation: `BANK_STATEMENT`, `GMAIL_ALERT` or `ADMIN_OVERRIDE` (an administrator approved it after checking the bank account). Store it with the order; whether to fulfil automatically on `ADMIN_OVERRIDE` is your decision. Events may repeat or arrive out of order.
 
 ## 5. Errors — `{ "error": "...", "code": "..." }`
 

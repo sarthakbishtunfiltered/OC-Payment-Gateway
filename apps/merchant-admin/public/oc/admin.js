@@ -201,6 +201,7 @@ async function detail(id) {
   const close = el('button', { type: 'button', className: 'btn small', text: 'Close' });
   close.addEventListener('click', () => dialog.close());
   const pending = ['PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(item.status);
+  const approvable = pending || item.status === 'AWAITING_PAYMENT';
   dialog.replaceChildren(
     el('h2', { text: item.purchaseId }), pill(item.status),
     el('dl', {},
@@ -215,8 +216,9 @@ async function detail(id) {
       ...item.events.map(e => el('li', { text: `${when(e.at)}: ${e.action.replace(/_/g, ' ').toLowerCase()} (${e.actor.toLowerCase()})` })),
       ...item.statementLines.map(l => el('li', { text: `Bank line ${l.bookedOn}: ${money(l.amountPaise)}, ${l.matchStatus} ${l.matchReason || ''}` })),
       ...item.deliveries.map(d => el('li', { text: `${when(d.at)}: webhook ${d.type} ${d.delivered ? 'delivered' : 'not delivered'} (${d.attempts} attempts)` }))),
-    role === 'admin' && pending ? field('Reason (needed to hold or reject)', reason) : '',
+    role === 'admin' && approvable ? field('Reason (needed to hold, reject or approve)', reason) : '',
     el('div', { className: 'row' },
+      role === 'admin' && approvable && act('Approve as paid', 'approve', 'Approve this payment as PAID? Only do this after you have seen the money in your bank account. The website will treat the order as paid, and this is recorded with your reason.'),
       role === 'admin' && pending && act('Hold for review', 'hold'),
       role === 'admin' && pending && act('Reject', 'reject', 'Reject this payment? Check the bank account first. Rejection is final.'),
       item.status === 'CONFIRMED' && receiptButton(item.id),
