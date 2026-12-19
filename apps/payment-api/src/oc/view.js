@@ -1,6 +1,9 @@
 /** One place that decides what a session means to a customer, an admin and the main website. */
 import { PaymentStatus } from '@youpi/common';
 
+/** A UPI ID (VPA), lower-case: name@handle. */
+export const VPA = /^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/;
+
 export const PHASES = ['PAY', 'REFERENCE_ONLY', 'VERIFYING', 'UNDER_REVIEW', 'CONFIRMED', 'FAILED', 'EXPIRED'];
 
 export function phaseOf(session, config, now = Date.now()) {

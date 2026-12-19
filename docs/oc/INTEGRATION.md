@@ -62,6 +62,7 @@ Receiver MUST: verify the signature over the raw body and the timestamp (±300 s
 | 409 | REPLAYED_REQUEST, PURCHASE_CONFLICT (same purchaseId, different details or an open payment exists) |
 | 413/400 | PAYLOAD_TOO_LARGE, MALFORMED_JSON, INVALID_FIELD, INVALID_PURCHASE_ID, INVALID_CURRENCY, INVALID_AMOUNT, UNKNOWN_CATEGORY, CONSULTATION_NOT_PAYABLE, INVALID_QUOTE, INVALID_RETURN_URL |
 | 422 | AMOUNT_MISMATCH |
+| (checkout page, not this API) | With Gmail verification on, the checkout asks the customer for their UPI ID before showing the QR. `POST /api/v1/oc/checkout/:id/payer` `{ "upiId": "name@bank" }` returns 409 `PAYMENT_BUSY` if the same UPI ID already has an open payment of that amount. The main site does nothing for this. |
 | 503 | RECEIVING_ACCOUNT_NOT_CONFIGURED |
 | 404 | NOT_FOUND |
 | 429 | rate limited |
@@ -75,3 +76,4 @@ Admin → Quotations creates an approved quote bound to `purchaseId + category +
 ## 7. Customer-side checkout API (used by the checkout page, not by OC)
 
 `GET /api/v1/oc/checkout/:id` and `POST /api/v1/oc/checkout/:id/reference` with header `X-OC-Session: <token>`; body `{ "reference": "<12 digits>" }`; 409 `REFERENCE_ALREADY_USED`, `NOT_ACCEPTING_REFERENCE`; 400 `INVALID_REFERENCE`.
+Confirmation may come from a bank-statement match or (if enabled) a Gmail alert; the webhook looks the same either way (`verificationStatus: RECONCILED`).

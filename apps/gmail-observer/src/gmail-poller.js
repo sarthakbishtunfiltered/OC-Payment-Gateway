@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { PaymentObserverClient } from '@youpi/observer-sdk';
 import { getObserverToken } from '@youpi/common';
 import { BankEmailParser, redactSensitiveData, isAuthorizedBankEmailSender } from './parser.js';
+import { parseOcAlert, parseAllowedSenders } from './oc-alerts.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -65,7 +66,10 @@ export class GmailPoller {
     const isLocalhost = process.env.YOUPI_MODE === 'localhost' || !process.env.YOUPI_MODE;
     this.apiBaseUrl = options.apiBaseUrl || (isLocalhost ? `http://127.0.0.1:${process.env.PAYMENT_API_PORT || 6100}` : (process.env.BASE_PAYMENT_API_URL || 'http://localhost:6100'));
     this.receivingAccountId = options.receivingAccountId || process.env.RECEIVING_ACCOUNT_ID || null;
-    this.pollIntervalMs = options.pollIntervalMs || Number(process.env.GMAIL_POLL_INTERVAL_MS || 2000);
+    // Official Creations: strict alert reader that reports to the OC gateway (see oc-alerts.js).
+    this.ocMode = options.ocMode ?? (process.env.OC_MODE === 'true' && process.env.OC_GMAIL_RECONCILE === 'auto');
+    this.ocAllowedSenders = parseAllowedSenders(options.ocAllowedSenders ?? process.env.OC_GMAIL_ALLOWED_SENDERS);
+    this.pollIntervalMs = options.pollIntervalMs || Number(process.env.GMAIL_POLL_INTERVAL_MS || (this.ocMode ? 30000 : 2000));
     this.storagePath = options.storagePath || path.join(rootDir, 'data', 'gmail_processed_ids.json');
     this.observerClient = new PaymentObserverClient({
       apiBaseUrl: this.apiBaseUrl,
@@ -137,8 +141,12 @@ export class GmailPoller {
     const bootVersion = ++this.bootVersion;
     this.lastBootCheckAt = new Date().toISOString();
 
-    // 1. Validate receiving account ID
-    if (!this.receivingAccountId) {
+    // 1. Validate receiving account ID (OC mode: the gateway binds alerts to its active account)
+    if (this.ocMode && !this.ocAllowedSenders.length) {
+      this.scheduleBootRetry('MISSING_ALLOWED_SENDERS');
+      return { success: false, state: 'STANDBY', reason: 'MISSING_ALLOWED_SENDERS' };
+    }
+    if (!this.receivingAccountId && !this.ocMode) {
       console.log('[Gmail Observer Lifecycle] Standby: RECEIVING_ACCOUNT_ID is not configured.');
       this.scheduleBootRetry('MISSING_RECEIVING_ACCOUNT');
       return { success: false, state: 'STANDBY', reason: 'MISSING_RECEIVING_ACCOUNT' };
@@ -269,6 +277,7 @@ export class GmailPoller {
    * @param {{ subject: string, body: string, date?: string | Date, from?: string, id?: string, messageId?: string }} email
    */
   async processEmail(email) {
+    if (this.ocMode) return this.processOcEmail(email);
     if (!this.receivingAccountId) {
       console.warn('[Gmail Observer] Dropping observation: no receivingAccountId configured (fail-closed, dynamic guessing prohibited)');
       return null;
@@ -340,6 +349,51 @@ export class GmailPoller {
     }
   }
 
+  rememberProcessed(messageId) {
+    this.processedMessageIds.add(messageId);
+    if (this.processedMessageIds.size > 1000) {
+      this.processedMessageIds.delete(this.processedMessageIds.values().next().value);
+    }
+    this.saveProcessedIdsToDisk();
+  }
+
+  /**
+   * OC mode: forward a minimal, authenticated summary of one alert to the gateway, which decides.
+   * Temporary failures (gateway down, no account yet) are retried on the next poll; permanent
+   * rejections are remembered so the same email is not fetched forever.
+   */
+  async processOcEmail(email) {
+    const messageId = email.id || email.messageId;
+    if (!messageId) return { accepted: false, reason: 'NO_MESSAGE_ID' };
+    if (this.processedMessageIds.has(messageId)) return { accepted: false, duplicate: true };
+
+    const parsed = parseOcAlert({ ...email, messageId }, this.ocAllowedSenders);
+    if (!parsed.ok) {
+      this.rememberProcessed(messageId);
+      return { accepted: false, ignored: true, reason: parsed.reason };
+    }
+    let res;
+    try {
+      res = await fetch(`${this.apiBaseUrl}/api/v1/oc/gmail/alerts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getObserverToken()}` },
+        body: JSON.stringify(parsed.alert),
+        signal: AbortSignal.timeout(8000)
+      });
+    } catch (err) {
+      console.warn('[Gmail Observer] Gateway unreachable, will retry:', redactSensitiveData(err.message));
+      return { accepted: false, retry: true };
+    }
+    if (res.ok) {
+      this.rememberProcessed(messageId);
+      this.observedCount++;
+      return { accepted: true, ...(await res.json().catch(() => ({}))) };
+    }
+    if ([400, 403, 404].includes(res.status)) this.rememberProcessed(messageId);
+    console.warn(`[Gmail Observer] Gateway answered ${res.status} for an alert.`);
+    return { accepted: false, status: res.status };
+  }
+
   start() {
     if (this.isRunning) return;
     this.isRunning = true;
@@ -380,7 +434,9 @@ export class GmailPoller {
       if (!accessToken) return;
 
       // Strict bank transaction alert filter (read-only search)
-      const query = encodeURIComponent('from:(bank.in OR hdfcbank.net OR hdfcbank.com OR icicibank.com OR sbi.co.in OR axisbank.com OR kotak.com) OR (credit OR credited OR received OR upi OR deposit OR alert OR update)');
+      const query = this.ocMode
+        ? encodeURIComponent(`from:(${this.ocAllowedSenders.join(' OR ')}) newer_than:3d`)
+        : encodeURIComponent('from:(bank.in OR hdfcbank.net OR hdfcbank.com OR icicibank.com OR sbi.co.in OR axisbank.com OR kotak.com) OR (credit OR credited OR received OR upi OR deposit OR alert OR update)');
 
       let pageToken = this.nextCatchUpPageToken || null;
       let pagesFetched = 0;
@@ -451,6 +507,8 @@ export class GmailPoller {
                 subject,
                 body,
                 from,
+                authResults: headers.filter(h => h.name.toLowerCase() === 'authentication-results').map(h => h.value),
+                internalDate: msgData.internalDate,
                 date: dateStr ? new Date(dateStr) : new Date(Number(msgData.internalDate || Date.now()))
               });
             } catch (msgErr) {

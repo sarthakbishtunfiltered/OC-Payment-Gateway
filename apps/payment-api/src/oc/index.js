@@ -4,6 +4,7 @@ import { validateOutboundWebhookUrl } from '@youpi/common';
 import { HttpServer } from '../server.js';
 import { registerOcRoutes } from './routes.js';
 import { registerOcAdminRoutes } from './admin-routes.js';
+import { OcGmailAlerts, registerOcGmailRoutes } from './gmail-alerts.js';
 import { OcStore } from './store.js';
 import { integrationStatus, phaseOf, verificationStatus } from './view.js';
 
@@ -18,6 +19,7 @@ const ALLOWED = [
   ['GET', new RegExp(`^/api/v1/oc/sessions/${ID}$`)],
   ['GET', new RegExp(`^/api/v1/oc/checkout/${ID}$`)],
   ['POST', new RegExp(`^/api/v1/oc/checkout/${ID}/reference$`)],
+  ['POST', new RegExp(`^/api/v1/oc/checkout/${ID}/payer$`)],
   ['GET', /^\/api\/v1\/admin\/oc\//],
   ['POST', /^\/api\/v1\/admin\/oc\//],
   ['POST', /^\/api\/v1\/admin\/statements\/import$/],
@@ -25,9 +27,17 @@ const ALLOWED = [
   ['POST', /^\/api\/v1\/admin\/upi-accounts$/],
   ['POST', new RegExp(`^/api/v1/admin/upi-accounts/${ID}/activate$`)]
 ];
+/** Only reachable when the operator turned on Gmail alert verification (OC_GMAIL_RECONCILE=auto). */
+const GMAIL_ALLOWED = [
+  ['POST', /^\/api\/v1\/oc\/gmail\/alerts$/],
+  ['GET', /^\/api\/v1\/admin\/gmail\/credentials$/],
+  ['POST', /^\/api\/v1\/admin\/gmail\/credentials$/]
+];
 
 export function ocRouteGuard(req, res, pathname) {
   if (ALLOWED.some(([method, pattern]) => method === req.method && pattern.test(pathname))) return false;
+  if (process.env.OC_GMAIL_RECONCILE === 'auto'
+      && GMAIL_ALLOWED.some(([method, pattern]) => method === req.method && pattern.test(pathname))) return false;
   HttpServer.json(res, 404, { error: 'Not found.' });
   return true;
 }
@@ -89,8 +99,10 @@ export function setupOc(server, ctx, config) {
   });
   ctx.defaultMerchant = merchant;
 
-  registerOcRoutes(server, ctx, config, store);
-  registerOcAdminRoutes(server, ctx, config, store);
+  const alerts = new OcGmailAlerts(ctx, config, store);
+  registerOcRoutes(server, ctx, config, store, alerts);
+  registerOcAdminRoutes(server, ctx, config, store, alerts);
+  registerOcGmailRoutes(server, ctx, config, alerts);
 
   ctx.eventEmitter.on('PAYMENT.MANUAL_REVIEW', data => {
     void alertAdmin(config, `OC payment needs verification: purchase ${data.orderId} (${data.reason || 'review'}).`);

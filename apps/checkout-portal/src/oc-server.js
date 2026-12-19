@@ -42,6 +42,8 @@ export class OcCheckoutServer {
       const file = (name, cache) => send(200, TYPES[path.extname(name)], fs.readFileSync(path.join(publicDir, name)), cache);
 
       if (pathname === '/health') return send(200, 'application/json', '{"status":"UP","service":"oc-checkout"}');
+      // Gmail alerts are reported to the API on the loopback interface only, never through the public host.
+      if (pathname.startsWith('/api/v1/oc/gmail')) return send(404, 'text/plain; charset=utf-8', 'Page not found');
       if (pathname.startsWith('/api/v1/oc/')) return this.proxy(req, res, url);
       if (req.method === 'GET') {
         if (/^\/checkout\/[0-9a-f-]{36}$/.test(pathname)) return file('checkout.html', 'no-store');

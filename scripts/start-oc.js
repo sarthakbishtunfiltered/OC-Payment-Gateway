@@ -17,13 +17,16 @@ const env = {
   YOUPI_BIND_HOST: '127.0.0.1',
   BASE_PAYMENT_API_URL: api,
   BASE_CHECKOUT_URL: process.env.OC_PUBLIC_URL || 'http://localhost:7000',
-  PAYMENT_API_URL: api
+  PAYMENT_API_URL: api,
+  GMAIL_OBSERVER_URL: `http://127.0.0.1:${process.env.GMAIL_OBSERVER_PORT || 6003}`
 };
 const services = {
   'payment-api': 'apps/payment-api/src/index.js',
   checkout: 'apps/checkout-portal/src/index.js',
   admin: 'apps/merchant-admin/src/index.js'
 };
+// Optional: reads "payment received" emails from the connected Gmail mailbox (see docs/oc/GMAIL.md).
+if (process.env.OC_GMAIL_RECONCILE === 'auto') services['gmail-observer'] = 'apps/gmail-observer/src/index.js';
 const children = new Map();
 const failures = new Map();
 let stopping = false;

@@ -41,6 +41,17 @@ function integer(env, name, fallback, min, max) {
   return value;
 }
 
+/** Exact addresses ("no-reply@example.in") only; a bare domain is refused because any sender at it would be trusted. */
+export function parseAllowedSenders(value) {
+  const list = String(value || '').split(/[\s,]+/).filter(Boolean).map(item => item.toLowerCase());
+  for (const item of list) {
+    if (!/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(item)) {
+      throw new Error(`[oc] OC_GMAIL_ALLOWED_SENDERS entry "${item}" must be a full email address.`);
+    }
+  }
+  return list;
+}
+
 export function loadOcConfig(env = process.env) {
   const environment = String(env.OC_ENVIRONMENT || 'test').trim();
   if (!['test', 'live'].includes(environment)) throw new Error('[oc] OC_ENVIRONMENT must be "test" or "live".');
@@ -73,7 +84,20 @@ export function loadOcConfig(env = process.env) {
     if (live && check.url.protocol !== 'https:') throw new Error('[oc] OC_WEBHOOK_URL must be https in live mode.');
   }
 
+  const gmailMode = String(env.OC_GMAIL_RECONCILE || 'off').trim().toLowerCase();
+  if (!['off', 'auto'].includes(gmailMode)) throw new Error('[oc] OC_GMAIL_RECONCILE must be "off" or "auto".');
+  const gmail = { mode: gmailMode, allowedSenders: [], earlySkewMinutes: 2, lateMinutes: 10, autoEarlySeconds: 30, autoLateMinutes: 5 };
+  if (gmailMode === 'auto') {
+    gmail.allowedSenders = parseAllowedSenders(env.OC_GMAIL_ALLOWED_SENDERS);
+    if (!gmail.allowedSenders.length) {
+      throw new Error('[oc] OC_GMAIL_ALLOWED_SENDERS must list the exact sender address(es) of your payment alerts.');
+    }
+    const observerToken = secret(env, 'OBSERVER_API_TOKEN');
+    if (all.includes(observerToken)) throw new Error('[oc] OBSERVER_API_TOKEN must differ from every other OC secret.');
+  }
+
   return Object.freeze({
+    gmail: Object.freeze(gmail),
     environment,
     publicUrl: publicUrl.origin,
     returnOrigins,

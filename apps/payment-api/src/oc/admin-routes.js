@@ -1,10 +1,10 @@
 /** OC admin API. authGuard already requires a token; writes require the admin role. */
-import { PaymentStatus, safeEqual, getAdminToken } from '@youpi/common';
+import { PaymentStatus, safeEqual, getAdminToken, getObserverToken } from '@youpi/common';
 import { HttpServer } from '../server.js';
 import { phaseOf, integrationStatus, paymentCode, verificationStatus } from './view.js';
 import { supportDetails } from './routes.js';
 
-export function registerOcAdminRoutes(server, ctx, config, store) {
+export function registerOcAdminRoutes(server, ctx, config, store, alerts = null) {
   const roleOf = req => {
     const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
     return safeEqual(token, getAdminToken()) ? 'admin' : 'viewer';
@@ -119,6 +119,48 @@ export function registerOcAdminRoutes(server, ctx, config, store) {
     );
     audit(id, 'OC_WEBHOOK_RESEND_REQUESTED');
     HttpServer.json(res, 200, { queued: Number(result.changes) });
+  });
+
+  server.get('/api/v1/admin/oc/gmail', async (req, res) => {
+    let health = null;
+    if (config.gmail.mode === 'auto') {
+      try {
+        const base = process.env.GMAIL_OBSERVER_URL || `http://127.0.0.1:${process.env.GMAIL_OBSERVER_PORT || 6003}`;
+        const r = await fetch(new URL('/health', base), { signal: AbortSignal.timeout(2000) });
+        if (r.ok) {
+          const h = await r.json();
+          health = {
+            state: h.lifecycleState, reason: h.degradedReason, connected: h.oauthConfigured,
+            lastPollAt: h.lastPollAt, connectedEmail: h.connectedEmail
+          };
+        }
+      } catch { /* observer not running */ }
+    }
+    HttpServer.json(res, 200, {
+      mode: config.gmail.mode,
+      allowedSenders: config.gmail.allowedSenders,
+      observer: health,
+      alerts: alerts ? alerts.list() : []
+    });
+  });
+
+  // The Google sign-in link is minted by the Gmail reader, which only trusts server-side callers.
+  server.post('/api/v1/admin/oc/gmail/connect', async (req, res) => {
+    if (config.gmail.mode !== 'auto') return HttpServer.json(res, 404, { error: 'Gmail verification is off.' });
+    try {
+      const base = process.env.GMAIL_OBSERVER_URL || `http://127.0.0.1:${process.env.GMAIL_OBSERVER_PORT || 6003}`;
+      const r = await fetch(new URL('/oauth/url', base), {
+        headers: { Authorization: `Bearer ${getObserverToken()}` }, signal: AbortSignal.timeout(3000)
+      });
+      const data = await r.json();
+      if (!r.ok || !data.authUrl) throw new Error('no link');
+      if (/mock-youpi-client-id/.test(data.authUrl)) {
+        return HttpServer.json(res, 409, { error: 'Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env first (see docs/oc/GMAIL.md).' });
+      }
+      HttpServer.json(res, 200, { authUrl: data.authUrl });
+    } catch {
+      HttpServer.json(res, 502, { error: 'The Gmail reader is not running.' });
+    }
   });
 
   server.get('/api/v1/admin/oc/statement-exceptions', async (req, res) => {

@@ -4,20 +4,21 @@ import { PaymentMethod, PaymentStatus, buildUpiUri } from '@youpi/common';
 import { generateQrSvg } from '@youpi/core';
 import { HttpServer } from '../server.js';
 import { createCheckoutToken, verifyCheckoutToken, verifySignedRequest } from './security.js';
-import { phaseOf, payDeadline, integrationStatus, paymentCode, verificationStatus } from './view.js';
+import { VPA, phaseOf, payDeadline, integrationStatus, paymentCode, verificationStatus } from './view.js';
 
 const PLACEHOLDER_VPA = 'merchant@upi';
 
-class ApiError extends Error {
-  constructor(status, code, message) {
+export class ApiError extends Error {
+  constructor(status, code, message, extra = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.extra = extra;
   }
 }
-const fail = (res, error) => HttpServer.json(res, error.status, { error: error.message, code: error.code });
+const fail = (res, error) => HttpServer.json(res, error.status, { error: error.message, code: error.code, ...error.extra });
 
-function readRawBody(req, limit = 16 * 1024) {
+export function readRawBody(req, limit = 16 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -195,6 +196,7 @@ function createSession(ctx, config, store, input) {
   });
 }
 
+const maskVpa = value => value.replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2');
 const maskEmail = value => value.replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2');
 const maskPhone = value => `••••••${value.slice(-4)}`;
 
@@ -223,9 +225,13 @@ function customerView(ctx, config, session, purchase) {
     paymentReference: session.customerUtr,
     completedAt: phase === 'CONFIRMED' ? session.updatedAt.toISOString() : null,
     support: supportDetails(ctx, config),
+    autoVerify: config.gmail.mode === 'auto',
+    needsPayer: config.gmail.mode === 'auto' && !purchase.payer_vpa,
+    payerVpa: purchase.payer_vpa ? maskVpa(purchase.payer_vpa) : null,
     returnUrl: returnUrl.href
   };
-  if (phase === 'PAY') {
+  // With automatic verification the QR is shown only after the payer says which UPI ID will pay.
+  if (phase === 'PAY' && !view.needsPayer) {
     const upiUri = buildUpiUri({
       payeeVpa: snapshot.upiId,
       payeeName: snapshot.payeeName,
@@ -239,7 +245,7 @@ function customerView(ctx, config, session, purchase) {
   return view;
 }
 
-export function registerOcRoutes(server, ctx, config, store) {
+export function registerOcRoutes(server, ctx, config, store, alerts = null) {
   const handle = fn => async (req, res, params) => {
     try {
       await fn(req, res, params);
@@ -290,6 +296,39 @@ export function registerOcRoutes(server, ctx, config, store) {
     const { session, purchase } = authorisedSession(req, id);
     res.setHeader('Cache-Control', 'no-store');
     HttpServer.json(res, 200, customerView(ctx, config, session, purchase));
+  }));
+
+  // The payer's UPI ID ties the incoming alert to this order. Required before the QR code is shown.
+  server.post('/api/v1/oc/checkout/:id/payer', handle(async (req, res, { id }) => {
+    if (config.gmail.mode !== 'auto') throw new ApiError(404, 'NOT_FOUND', 'Not found.');
+    let body;
+    try {
+      body = JSON.parse(await readRawBody(req, 1024));
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(400, 'MALFORMED_JSON', 'Body must be JSON.');
+    }
+    const { session, purchase } = authorisedSession(req, id);
+    const vpa = String(body?.upiId || '').trim().toLowerCase();
+    if (!VPA.test(vpa)) throw new ApiError(400, 'INVALID_UPI_ID', 'Enter a UPI ID like name@bank.');
+    if (phaseOf(session, config) !== 'PAY' || session.customerUtr) {
+      throw new ApiError(409, 'NOT_ACCEPTING_UPI_ID', 'This payment is no longer waiting for a UPI ID.');
+    }
+    // Two open payments of one amount from one payer UPI ID could not be told apart.
+    const holdMs = (config.payWindowMinutes + config.gmail.autoLateMinutes) * 60_000;
+    const busy = store.busyPayer({
+      accountId: session.receivingAccountId, amountPaise: Number(session.amountPaise), vpa, exceptSessionId: session.id, holdMs
+    });
+    if (busy.length) {
+      throw new ApiError(409, 'PAYMENT_BUSY', 'This UPI ID already has a payment of this amount in progress. Try again shortly.',
+        { retryAfterSeconds: Math.ceil((Math.min(...busy) - Date.now()) / 1000) });
+    }
+    store.setPayerVpa(session.id, vpa);
+    ctx.auditRepo.log({
+      merchantId: session.merchantId, entityType: 'PAYMENT_SESSION', entityId: session.id,
+      action: 'OC_PAYER_UPI_SET', actorType: 'CUSTOMER', details: { purchaseId: purchase.purchase_id }
+    });
+    HttpServer.json(res, 200, customerView(ctx, config, session, store.purchase(session.id)));
   }));
 
   // A customer's reference is a claim. It moves the payment to verification, never to success.
@@ -343,6 +382,8 @@ export function registerOcRoutes(server, ctx, config, store) {
       merchantId: updated.merchantId,
       reason: 'CUSTOMER_UTR_SUBMITTED'
     });
-    HttpServer.json(res, 200, customerView(ctx, config, updated, purchase));
+    // The bank's alert may already be waiting (it usually arrives before the customer types the UTR).
+    const final = alerts ? alerts.matchClaim(updated) : updated;
+    HttpServer.json(res, 200, customerView(ctx, config, final, purchase));
   }));
 }

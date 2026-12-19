@@ -28,6 +28,7 @@ function requiredLevel(method, pathname) {
     return 'admin';
   }
   if (method === 'POST' && pathname === '/api/v1/pollers/events') return 'observer';
+  if (method === 'POST' && pathname === '/api/v1/oc/gmail/alerts') return 'observer';
   if (method === 'GET' && pathname === '/api/v1/pollers/active-window') return 'observer';
   // Injects a synthetic bank message into the real verification pipeline.
   if (method === 'POST' && /^\/api\/v1\/checkout\/[^/]+\/simulate-observation$/.test(pathname)) return 'admin';

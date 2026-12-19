@@ -14,6 +14,7 @@ Targeted edits to upstream: webhook engine (payload/header hooks), statement rec
     OC backend ─signed→ payment-api (via checkout host)         payment-api ─signed webhook→ OC backend
 
 Only MANUAL_UPI is enabled. The customer pays the receiving UPI ID via a dynamic QR/intent link (amount and a payment reference embedded), then submits the 12-digit UTR. That is a **claim**: the session goes to "verifying" (internal `MANUAL_REVIEW`). It becomes `RECONCILED` only when an admin-imported **bank statement** line has the same UTR, same amount, same receiving account and a plausible date (created date … submit date + 2 days). Wrong amount, duplicate UTR or out-of-window date holds the session for review with a reason and notifies the alert webhook. Amount-only matching is disabled for these sessions. Success is shown and webhooked only for `RECONCILED`.
+**Optional Gmail verification (added at the operator's request).** With `OC_GMAIL_RECONCILE=auto`, an authenticated "payment received" email can confirm a payment on its own, with no UTR typed by the customer (matched by exact amount, time and the payer UPI ID the customer enters at checkout, which is required); see [GMAIL.md](GMAIL.md). This changes the evidence model from "bank statement only" to "bank statement or Gmail alert" and is **off by default**.
 Distinguished states: initiated (AWAITING_PAYMENT), observed (UTR submitted, PENDING_VERIFICATION), reconciled (CONFIRMED), rejected/failed (FAILED), manual review (UNDER_REVIEW).
 Expiry: pay window 15 min (QR shown), then 45 min reference-only grace (UPI app delays), then EXPIRED.
 No customer login/WhatsApp OTP: the checkout link is a signed expiring token, and payment truth comes from the bank statement, not the customer's identity. (The stock flow forces OTP; it was deliberately not used.)
@@ -43,6 +44,7 @@ All are in `.env.oc.example` with placeholders. Secrets (`OC_INTEGRATION_SECRET`
 | OC_PAY_WINDOW_MINUTES / OC_REFERENCE_GRACE_MINUTES / OC_LINK_TTL_HOURS | 15 / 45 / 168 |
 | OC_MAX_AMOUNT_PAISE | Upper bound per session (default 10000000) |
 | OC_CATALOG_PATH | Alternative price file (default config/oc-catalog.json) |
+| OC_GMAIL_RECONCILE, OC_GMAIL_ALLOWED_SENDERS, OBSERVER_API_TOKEN, GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REDIRECT_URI, GMAIL_OBSERVER_PORT, GMAIL_POLL_INTERVAL_MS | Gmail alert verification, see [GMAIL.md](GMAIL.md) |
 | OC_TRUST_PROXY | Trust `CF-Connecting-IP` from loopback for rate limiting |
 | WEBHOOK_MAX_RETRIES | Default 12 in OC mode |
 | SQLITE_DB_PATH, OC_BACKUP_DIR, OC_BACKUP_KEEP | Database and backup locations |
@@ -76,6 +78,8 @@ A test never equals bank settlement; the statement CSV used in tests is syntheti
 | ws (high) and semver (moderate) advisories | Fixed |
 | In-memory rate limits reset on restart; admin token in sessionStorage | Accepted/OPEN: expose admin only via tunnel or access gateway |
 | SECURITY_REMEDIATION_REPORT / DEPLOYMENT_CHECKLIST describe a different integration | Not relied on |
+| Gmail alert verification relies on email authenticity (SPF/DKIM/DMARC as reported by Gmail), not on a bank statement | OPEN by design, off by default; mitigations in GMAIL.md; header parsing not yet seen against a real alert |
+| Upstream Gmail reader fetched mail with a broad search and compared sender domains only | Fixed for OC mode: exact sender address, `from:` search, authentication check, minimal data kept |
 | Independent security review | **NOT DONE** |
 
 ## 8. Deployment for pay.officialcreations.online (₹0)

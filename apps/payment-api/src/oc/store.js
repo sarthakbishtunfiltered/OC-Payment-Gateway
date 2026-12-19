@@ -22,6 +22,22 @@ export class OcStore {
         nonce TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS oc_bank_alerts (
+        message_id TEXT PRIMARY KEY,
+        receiving_account_id TEXT NOT NULL,
+        utr TEXT NOT NULL,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        received_at TEXT NOT NULL,
+        payer_hint TEXT,
+        sender TEXT NOT NULL,
+        auth_detail TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        session_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_oc_alert_utr ON oc_bank_alerts (receiving_account_id, utr)
+        WHERE status NOT IN ('DUPLICATE', 'CONFLICT');
       CREATE TABLE IF NOT EXISTS oc_quotes (
         id TEXT PRIMARY KEY,
         purchase_id TEXT NOT NULL,
@@ -32,6 +48,11 @@ export class OcStore {
         created_at TEXT NOT NULL
       );
     `);
+    // Columns added after the first release: older databases are upgraded in place.
+    for (const [table, column] of [['oc_purchases', 'payer_vpa'], ['oc_bank_alerts', 'payer_vpa']]) {
+      const has = db.query(`PRAGMA table_info(${table})`).some(row => row.name === column);
+      if (!has) db.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
   }
 
   useNonce(nonce, expiresAt, now = Date.now()) {
@@ -53,6 +74,19 @@ export class OcStore {
 
   purchase(sessionId) {
     return this.db.queryOne('SELECT * FROM oc_purchases WHERE session_id = ?', [sessionId]);
+  }
+
+  setPayerVpa(sessionId, vpa) {
+    this.db.execute('UPDATE oc_purchases SET payer_vpa = ? WHERE session_id = ?', [vpa, sessionId]);
+  }
+
+  /** Another open payment of this amount from the same payer UPI ID, if any. */
+  busyPayer({ accountId, amountPaise, vpa, exceptSessionId, holdMs }) {
+    return this.db.query(`
+      SELECT s.created_at FROM payment_sessions s JOIN oc_purchases p ON p.session_id = s.id
+      WHERE s.method = 'MANUAL_UPI' AND s.status = 'ACTIVE' AND s.amount_paise = ? AND s.receiving_account_id = ?
+        AND p.payer_vpa = ? AND s.id != ?
+    `, [amountPaise, accountId, vpa, exceptSessionId]).map(row => Date.parse(row.created_at) + holdMs).filter(until => until > Date.now());
   }
 
   latestSessionIdFor(purchaseId) {

@@ -74,7 +74,44 @@ function referenceForm() {
   return form;
 }
 
+/** Automatic verification needs to know which UPI ID will pay, so the QR code comes after this step. */
+function payerStage() {
+  const input = el('input', { id: 'upiId', name: 'upiId', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, placeholder: 'name@bank', maxLength: 80, required: true, 'aria-describedby': 'upi-hint upi-error' });
+  const error = el('p', { id: 'upi-error', className: 'error', role: 'alert' });
+  const button = el('button', { className: 'btn', type: 'submit', text: 'Show payment QR' });
+  const form = el('form', { noValidate: true },
+    el('div', { className: 'field' }, el('label', { htmlFor: 'upiId', text: 'Your UPI ID' }), input),
+    el('p', { id: 'upi-hint', className: 'hint', text: 'The UPI ID you will pay from, for example name@okaxis. Find it in your UPI app’s profile. We use it only to match your payment.' }),
+    error, button);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const upiId = input.value.trim().toLowerCase();
+    const ok = /^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(upiId);
+    input.setAttribute('aria-invalid', String(!ok));
+    if (!ok) {
+      error.textContent = 'Enter a UPI ID like name@bank.';
+      input.focus();
+      return;
+    }
+    error.textContent = '';
+    button.disabled = true;
+    try {
+      render(await api('/payer', { method: 'POST', body: JSON.stringify({ upiId }) }));
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+    }
+  });
+  return [
+    el('span', { className: 'badge', text: 'One quick step' }),
+    el('h1', { text: `Pay ${money(view.amountPaise)} by UPI` }),
+    el('p', { className: 'lead', text: 'Tell us which UPI ID you will pay from. Your payment is confirmed automatically once it arrives.' }),
+    form
+  ];
+}
+
 function payStage() {
+  if (view.needsPayer) return payerStage();
   const { upi } = view;
   const copy = el('button', { className: 'btn quiet small', type: 'button', text: 'Copy' });
   copy.addEventListener('click', async () => {
@@ -93,16 +130,23 @@ function payStage() {
       el('div', {},
         el('div', { className: 'qr' }, el('img', { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(upi.qrSvg)}`, alt: `UPI QR code to pay ${money(view.amountPaise)} to ${upi.payeeName}`, width: 232, height: 232 })),
         el('p', { className: 'timer' }, 'Time left to pay ', el('strong', { id: 'countdown' })),
-        el('a', { className: 'btn open-app', href: upi.uri, text: 'Open a UPI app' })),
+        el('a', { className: 'btn open-app', href: upi.uri, text: 'Pay in your UPI app' })),
       el('div', {},
         el('ol', { className: 'steps' },
           el('li', { text: `Check the name is ${upi.payeeName}.` }),
           el('li', { text: `Check the amount is ${money(view.amountPaise)}.` }),
-          el('li', { text: 'Pay once, then copy the 12-digit reference.' }),
-          el('li', { text: 'Send it below so we can check our bank.' })),
+          ...(view.payerVpa ? [el('li', { text: `Pay from ${view.payerVpa}. Other UPI IDs won’t match.` })] : []),
+          ...(view.autoVerify
+            ? [el('li', { text: 'Pay once. Keep this page open.' }), el('li', { text: 'It confirms by itself, usually within a minute.' })]
+            : [el('li', { text: 'Pay once, then copy the 12-digit reference.' }), el('li', { text: 'Send it below so we can check our bank.' })])),
         el('div', { className: 'upi-id' }, el('code', { text: upi.id }), copy),
         el('p', { className: 'hint', text: 'If your app blocks the button or QR, pay this UPI ID directly.' }))),
-    referenceForm()
+    view.autoVerify
+      ? el('details', { className: 'fallback' },
+        el('summary', { text: 'Paid, but nothing happened after a few minutes?' }),
+        el('p', { className: 'hint', text: 'Enter the 12-digit UPI reference from your payment app. Don’t pay again.' }),
+        referenceForm())
+      : referenceForm()
   ];
 }
 
@@ -122,7 +166,9 @@ const STATES = {
     el('div', { className: 'pulse', 'aria-hidden': 'true' }),
     el('span', { className: 'badge', text: 'Verification pending' }),
     el('h1', { text: 'We’re checking your payment' }),
-    el('p', { className: 'lead', text: 'We match your reference against our bank statement. This is done by our team, so it isn’t instant. You can close this page; your link keeps working for a while.' }),
+    el('p', { className: 'lead', text: view.autoVerify
+      ? 'We’re waiting for the bank’s confirmation of your payment. It usually arrives within a minute. You can close this page; your link keeps working for a while.'
+      : 'We match your reference against our bank statement. This is done by our team, so it isn’t instant. You can close this page; your link keeps working for a while.' }),
     reference(),
     el('p', { className: 'note', text: 'Please don’t pay again.' }),
     el('div', { className: 'actions' }, back())
@@ -197,7 +243,7 @@ function render(next) {
   $('brand').textContent = view.support.brandName;
   summary();
   // Only rebuild on a real change, so typing and focus survive polling.
-  const key = `${view.phase}|${view.paymentReference}`;
+  const key = `${view.phase}|${view.paymentReference}|${view.needsPayer}`;
   if (key !== shown) {
     const state = STATES[view.phase];
     const first = !shown;
@@ -205,6 +251,7 @@ function render(next) {
     stage.className = `stage ${state.tone}`;
     stage.replaceChildren(...state.body().filter(Boolean));
     $('track').hidden = state.step < 0;
+    if (view.autoVerify) [...$('track').children].forEach((item, index) => { item.textContent = ['Pay', 'Paid late?', 'Checking', 'Confirmed'][index]; });
     [...$('track').children].forEach((item, index) => {
       item.className = index < state.step ? 'done' : index === state.step ? 'now' : '';
       if (index === state.step) item.setAttribute('aria-current', 'step');

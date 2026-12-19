@@ -60,7 +60,8 @@ const testFiles = [
   'scripts/chaos-concurrency.test.js',
   'scripts/production-infrastructure.test.js',
   'scripts/dev-env.test.js',
-  'apps/payment-api/src/__tests__/oc-gateway.test.js'
+  'apps/payment-api/src/__tests__/oc-gateway.test.js',
+  'apps/payment-api/src/__tests__/oc-gmail.test.js'
 ];
 
 console.log('============================================================');

@@ -126,6 +126,24 @@ async function detail(id) {
 async function statement() {
   const settings = await api('oc/settings');
   const exceptions = await api('oc/statement-exceptions');
+  const gmail = await api('oc/gmail');
+  const obs = gmail.observer;
+  const gmailCard = el('div', { className: 'card stack' },
+    el('h2', { text: 'Gmail payment alerts' }),
+    gmail.mode !== 'auto'
+      ? el('p', { text: 'Off. Payments are confirmed from the bank statement only.' })
+      : el('div', { className: 'stack' },
+        el('p', { className: obs && obs.connected && obs.state === 'ACTIVE' ? 'notice' : 'error',
+          text: !obs ? 'The Gmail reader is not running.'
+            : !obs.connected ? 'Gmail is not connected yet. Set up Google first (docs/oc/GMAIL.md), then press Connect Gmail.'
+              : obs.state === 'ACTIVE' ? `Reading alerts from ${obs.connectedEmail || 'the connected mailbox'}. Last check: ${obs.lastPollAt || 'not yet'}.`
+                : `Gmail reader is ${obs.state}${obs.reason ? ` (${obs.reason})` : ''}.` }),
+        el('p', { text: `Trusted sender: ${gmail.allowedSenders.join(', ')}. A payment confirms automatically when an authenticated alert carries the same UTR and amount inside the payment window.` }),
+        role === 'admin' ? el('button', { className: 'btn', type: 'button', text: obs && obs.connected ? 'Reconnect Gmail' : 'Connect Gmail', onclick: async () => {
+          try { window.open((await api('oc/gmail/connect', {})).authUrl, '_blank', 'noopener'); } catch (err) { alert(err.message); }
+        } }) : '',
+        table(['Received', 'Amount', 'UTR', 'Status', 'Why'], gmail.alerts.map(a =>
+          [a.receivedAt, money(a.amountPaise), a.utr, a.status, a.reason || '—']), 'No alerts yet.')));
   const file = el('input', { id: 'csv', type: 'file', accept: '.csv,text/csv', required: true });
   const result = el('div');
   const form = el('form', { className: 'card stack' },
@@ -141,7 +159,7 @@ async function statement() {
       result.replaceChildren(el('p', { className: 'notice', text: `${data.reconciled} confirmed, ${data.conflicts} conflicts, ${data.unmatched} unmatched.` }));
     } catch (err) { result.replaceChildren(el('p', { className: 'error', text: err.message })); }
   });
-  $('view').replaceChildren(el('div', { className: 'stack' }, form,
+  $('view').replaceChildren(el('div', { className: 'stack' }, gmailCard, form,
     el('div', { className: 'card' }, el('h2', { text: 'Bank credits that need attention' }),
       table(['Date', 'Amount', 'UTR', 'Result', 'Why'], exceptions.items.map(l =>
         [l.bookedOn, money(l.amountPaise), l.utr || '—', l.matchStatus, l.matchReason || '—']), 'Nothing to look at.'))));
