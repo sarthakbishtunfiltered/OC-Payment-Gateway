@@ -62,6 +62,9 @@ export class GmailObserverServer {
           oauthConfigured: Boolean(poller.credentials?.refreshToken),
           connectedEmail: poller.credentials?.connectedEmail ? redactSensitiveData(poller.credentials.connectedEmail) : null,
           lastPollAt: poller.lastPollAt,
+          lastSuccessfulPollAt: poller.lastSuccessfulPollAt,
+          lastPollError: poller.lastPollError,
+          oc: poller.ocMode ? { counts: poller.ocCounts, recent: poller.ocRecent } : undefined,
           observedCount: poller.observedCount,
           lastBootCheckAt: poller.lastBootCheckAt
         }));

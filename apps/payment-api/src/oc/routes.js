@@ -46,7 +46,7 @@ function text(value, field, max, { required = true } = {}) {
 }
 
 /** Validates the request against server-side prices. The caller's amount is only ever compared. */
-function validatePurchase(body, { config, store }) {
+export function validatePurchase(body, { config, store }) {
   const purchaseId = text(body.purchaseId, 'purchaseId', 40);
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{3,39}$/.test(purchaseId)) {
     throw new ApiError(400, 'INVALID_PURCHASE_ID', 'purchaseId must be 4-40 letters, digits, "-" or "_".');
@@ -67,7 +67,7 @@ function validatePurchase(body, { config, store }) {
   if (quoteId) {
     const quote = store.quote(quoteId);
     if (!quote || quote.purchase_id !== purchaseId || quote.category !== category
-        || Date.parse(quote.expires_at) <= Date.now()) {
+        || !['APPROVED', 'CONVERTED'].includes(quote.status || 'APPROVED') || Date.parse(quote.expires_at) <= Date.now()) {
       throw new ApiError(400, 'INVALID_QUOTE', 'quoteId is unknown, expired, or for a different purchase.');
     }
     if (quote.amount_paise !== body.amountPaise) {
@@ -123,7 +123,7 @@ export function supportDetails(ctx, config) {
   };
 }
 
-function sessionResponse(ctx, config, session, purchase) {
+export function sessionResponse(ctx, config, session, purchase) {
   const phase = phaseOf(session, config);
   const expiresAt = Date.now() + config.linkTtlHours * 3_600_000;
   return {
@@ -144,7 +144,7 @@ function sessionResponse(ctx, config, session, purchase) {
 const DEAD = [PaymentStatus.FAILED, PaymentStatus.EXPIRED, PaymentStatus.CANCELLED];
 
 /** Returns the open or confirmed session for a purchase, or creates one. */
-function createSession(ctx, config, store, input) {
+export function createSession(ctx, config, store, input) {
   return ctx.db.transaction(() => {
     let existing = ctx.sessionRepo.findByOrderId(ctx.defaultMerchant.id, input.purchaseId);
     if (existing?.status === PaymentStatus.ACTIVE && existing.expiresAt.getTime() <= Date.now()) {
@@ -272,6 +272,7 @@ export function registerOcRoutes(server, ctx, config, store, alerts = null) {
     if (!body || typeof body !== 'object') throw new ApiError(400, 'MALFORMED_JSON', 'Body must be a JSON object.');
     const input = validatePurchase(body, { config, store });
     const { session, purchase, created } = createSession(ctx, config, store, input);
+    if (created && input.quoteId) store.setQuoteStatus(input.quoteId, 'CONVERTED', session.id);
     HttpServer.json(res, created ? 201 : 200, sessionResponse(ctx, config, session, purchase));
   }));
 

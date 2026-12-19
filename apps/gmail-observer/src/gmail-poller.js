@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +80,11 @@ export class GmailPoller {
     this.isRunning = false;
     this.timer = null;
     this.lastPollAt = null;
+    this.lastSuccessfulPollAt = null;
+    this.lastPollError = null;
+    /** OC mode: what happened to each mail we looked at. Never holds a subject, a body or a full message ID. */
+    this.ocCounts = { USED: 0, IGNORED: 0, GATEWAY_ERROR: 0 };
+    this.ocRecent = [];
     this.observedCount = 0;
     this.credentials = null;
     this.cachedAccessToken = null;
@@ -362,6 +368,15 @@ export class GmailPoller {
    * Temporary failures (gateway down, no account yet) are retried on the next poll; permanent
    * rejections are remembered so the same email is not fetched forever.
    */
+  noteOc(messageId, outcome, reason) {
+    this.ocCounts[outcome] = (this.ocCounts[outcome] || 0) + 1;
+    this.ocRecent.unshift({
+      at: new Date().toISOString(), outcome, reason: String(reason || '').slice(0, 60),
+      ref: crypto.createHash('sha256').update(String(messageId)).digest('hex').slice(0, 8)
+    });
+    this.ocRecent.length = Math.min(this.ocRecent.length, 50);
+  }
+
   async processOcEmail(email) {
     const messageId = email.id || email.messageId;
     if (!messageId) return { accepted: false, reason: 'NO_MESSAGE_ID' };
@@ -370,6 +385,7 @@ export class GmailPoller {
     const parsed = parseOcAlert({ ...email, messageId }, this.ocAllowedSenders);
     if (!parsed.ok) {
       this.rememberProcessed(messageId);
+      this.noteOc(messageId, 'IGNORED', parsed.reason);
       return { accepted: false, ignored: true, reason: parsed.reason };
     }
     let res;
@@ -382,13 +398,17 @@ export class GmailPoller {
       });
     } catch (err) {
       console.warn('[Gmail Observer] Gateway unreachable, will retry:', redactSensitiveData(err.message));
+      this.noteOc(messageId, 'GATEWAY_ERROR', 'GATEWAY_UNREACHABLE');
       return { accepted: false, retry: true };
     }
     if (res.ok) {
       this.rememberProcessed(messageId);
       this.observedCount++;
-      return { accepted: true, ...(await res.json().catch(() => ({}))) };
+      const answer = await res.json().catch(() => ({}));
+      this.noteOc(messageId, 'USED', answer.status || 'SENT');
+      return { accepted: true, ...answer };
     }
+    this.noteOc(messageId, 'GATEWAY_ERROR', `GATEWAY_ANSWERED_${res.status}`);
     if ([400, 403, 404].includes(res.status)) this.rememberProcessed(messageId);
     console.warn(`[Gmail Observer] Gateway answered ${res.status} for an alert.`);
     return { accepted: false, status: res.status };
@@ -431,7 +451,10 @@ export class GmailPoller {
     try {
       this.lastPollAt = new Date();
       const accessToken = await this.getAccessToken();
-      if (!accessToken) return;
+      if (!accessToken) {
+        this.lastPollError = 'Could not get a Gmail access token. Reconnect Gmail.';
+        return;
+      }
 
       // Strict bank transaction alert filter (read-only search)
       const query = this.ocMode
@@ -457,6 +480,7 @@ export class GmailPoller {
         });
 
         if (!listRes.ok) {
+          this.lastPollError = `Gmail answered ${listRes.status}`;
           if (listRes.status === 401) {
             this.cachedAccessToken = null;
           }
@@ -468,6 +492,8 @@ export class GmailPoller {
         }
 
         const listData = await listRes.json();
+        this.lastSuccessfulPollAt = new Date();
+        this.lastPollError = null;
         const messages = listData.messages || [];
 
         // Track newest message on the first page
@@ -529,6 +555,7 @@ export class GmailPoller {
 
       this.nextCatchUpPageToken = hasMoreCatchUp ? pageToken : null;
     } catch (err) {
+      this.lastPollError = redactSensitiveData(String(err.message)).slice(0, 120);
       console.warn('[Gmail Observer] pollCycle error:', redactSensitiveData(err.message));
     } finally {
       this._isPolling = false;

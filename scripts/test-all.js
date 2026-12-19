@@ -61,7 +61,8 @@ const testFiles = [
   'scripts/production-infrastructure.test.js',
   'scripts/dev-env.test.js',
   'apps/payment-api/src/__tests__/oc-gateway.test.js',
-  'apps/payment-api/src/__tests__/oc-gmail.test.js'
+  'apps/payment-api/src/__tests__/oc-gmail.test.js',
+  'apps/payment-api/src/__tests__/oc-admin.test.js'
 ];
 
 console.log('============================================================');

@@ -1,0 +1,33 @@
+[Unit]
+Description=Official Creations payment gateway (OC mode)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=ocgw
+Group=ocgw
+WorkingDirectory=/opt/oc-gateway/current
+# Secrets live only in this file (mode 600, owned by ocgw). Never put them in a unit file or in git.
+EnvironmentFile=/opt/oc-gateway/.env
+# Node >= 24.22.1. Check with: /usr/bin/node -v   (use the path `command -v node` prints if it differs)
+ExecStart=/usr/bin/node scripts/start-oc.js
+Restart=always
+RestartSec=3
+# Give in-flight requests a moment to finish on stop or deploy.
+TimeoutStopSec=20
+
+# Least privilege
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/oc-gateway/data /opt/oc-gateway/backups
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

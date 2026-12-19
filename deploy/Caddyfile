@@ -1,0 +1,27 @@
+# Replace nothing here except, if you like, the log path. Caddy gets the HTTPS certificate by itself.
+# DNS for pay.officialcreations.online must already point at this server.
+pay.officialcreations.online {
+	encode zstd gzip
+
+	# Only the checkout portal is public. The admin console (port 6001) and the API (6100)
+	# stay on 127.0.0.1: reach the admin through an SSH tunnel (see deploy/DEPLOY.md).
+	reverse_proxy 127.0.0.1:7000 {
+		# Without a CDN in front, Caddy's own view of the client is the truth. Overwrite any value
+		# a visitor sent so nobody can forge their address and dodge rate limits.
+		header_up CF-Connecting-IP {remote_host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/oc-gateway.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+	}
+}

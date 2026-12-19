@@ -428,6 +428,10 @@ describe('Gmail alerts confirm payments', () => {
       poller.setCredentials({ clientId: 'id', clientSecret: 'secret', refreshToken: 'refresh' });
       await poller.pollCycle();
       assert.match(seen[0], /from:\(no-reply@alerts\.example\) newer_than:3d/);
+      assert.ok(poller.lastSuccessfulPollAt instanceof Date, 'a good check is recorded');
+      assert.equal(poller.lastPollError, null);
+      assert.equal(poller.ocCounts.USED, 1);
+      assert.deepEqual(Object.keys(poller.ocRecent[0]).sort(), ['at', 'outcome', 'reason', 'ref'], 'the log holds no subject, body or full message ID');
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -481,5 +485,38 @@ describe('Gmail alerts confirm payments', () => {
     assert.equal(stored.length, 1);
     assert.equal(stored[0].auth_detail, 'DKIM_PASS');
     assert.ok(!JSON.stringify(stored).includes('9,999'), 'the balance in the email is never stored');
+  });
+
+  test('the Gmail dashboard reports counts, the review queue and skipped mail without any mail content', async () => {
+    const poller = new GmailPoller({ apiBaseUrl: base, storagePath: path.join(tmp, 'processed3.json') });
+    const skipped = await poller.processOcEmail({ id: 'skip-1', from: 'Someone <evil@other.example>', subject: 'SECRET-SUBJECT', body: 'received ₹5 UTR : 123456789012' });
+    assert.equal(skipped.ignored, true);
+    assert.equal(poller.ocCounts.IGNORED, 1);
+    assert.ok(!JSON.stringify(poller.ocRecent).includes('SECRET-SUBJECT'));
+    assert.ok(!JSON.stringify(poller.ocRecent).includes('skip-1'), 'only a short hash of the message ID is kept');
+    const view = await adminGet('oc/gmail');
+    assert.ok(view.summary.counts.MATCHED >= 1);
+    assert.ok(view.summary.counts.RECEIVED >= 1);
+    assert.match(view.summary.lastAlertAt, /^\d{4}-/);
+    assert.equal(typeof view.reviewQueue, 'number');
+    const settings = await adminGet('oc/settings');
+    assert.equal(settings.operations.gmailMode, 'auto');
+    assert.deepEqual(settings.operations.gmailAllowedSenders, [SENDER]);
+    assert.ok(!JSON.stringify(settings).includes(process.env.ADMIN_API_TOKEN), 'no secret in settings');
+  });
+
+  test('a receipt exists only for a confirmed payment and carries no invented tax details', async () => {
+    const open = await newSession(34900, 'internal_tools');
+    const pending = await adminGet(`oc/sessions?q=${open.purchaseId}`);
+    const id = pending.items[0].id;
+    const early = await fetch(`${base}/api/v1/admin/oc/sessions/${id}/receipt`, { headers: { Authorization: `Bearer ${process.env.ADMIN_API_TOKEN}` } });
+    assert.equal(early.status, 409);
+    await post(alertFor(open));
+    const receipt = await adminGet(`oc/sessions/${id}/receipt`);
+    assert.match(receipt.receiptNumber, /^OCR-/);
+    assert.equal(receipt.amountPaise, 34900);
+    assert.match(receipt.bankReference, /^\d{12}$/);
+    assert.match(receipt.note, /not a tax invoice/i);
+    assert.ok(!('gst' in receipt) && !JSON.stringify(receipt).match(/GSTIN/i));
   });
 });

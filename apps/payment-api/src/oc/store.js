@@ -49,9 +49,15 @@ export class OcStore {
       );
     `);
     // Columns added after the first release: older databases are upgraded in place.
-    for (const [table, column] of [['oc_purchases', 'payer_vpa'], ['oc_bank_alerts', 'payer_vpa']]) {
+    const added = [
+      ['oc_purchases', 'payer_vpa', 'TEXT'], ['oc_bank_alerts', 'payer_vpa', 'TEXT'],
+      ['oc_quotes', 'service', 'TEXT'], ['oc_quotes', 'customer_name', 'TEXT'], ['oc_quotes', 'customer_email', 'TEXT'],
+      ['oc_quotes', 'customer_phone', 'TEXT'], ['oc_quotes', 'business_name', 'TEXT'], ['oc_quotes', 'session_id', 'TEXT'],
+      ['oc_quotes', 'status', "TEXT NOT NULL DEFAULT 'APPROVED'"], ['oc_quotes', 'updated_at', 'TEXT']
+    ];
+    for (const [table, column, type] of added) {
       const has = db.query(`PRAGMA table_info(${table})`).some(row => row.name === column);
-      if (!has) db.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+      if (!has) db.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
 
@@ -97,13 +103,38 @@ export class OcStore {
     `, [purchaseId])?.session_id || null;
   }
 
-  createQuote({ purchaseId, category, amountPaise, note, expiresAt }) {
+  /** A quotation is an approved price for one purchase; optional customer details let it become a payment. */
+  createQuote({ purchaseId, category, amountPaise, note, expiresAt, service = null, customer = null, businessName = null }) {
     const id = `quote_${crypto.randomBytes(12).toString('hex')}`;
+    const now = new Date().toISOString();
     this.db.execute(`
-      INSERT INTO oc_quotes (id, purchase_id, category, amount_paise, note, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [id, purchaseId, category, amountPaise, note, expiresAt, new Date().toISOString()]);
+      INSERT INTO oc_quotes (id, purchase_id, category, amount_paise, note, expires_at, created_at, updated_at,
+        service, customer_name, customer_email, customer_phone, business_name, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED')
+    `, [id, purchaseId, category, amountPaise, note, expiresAt, now, now,
+      service, customer?.name ?? null, customer?.email ?? null, customer?.phone ?? null, businessName]);
     return this.quote(id);
+  }
+
+  /** Only an APPROVED quotation without a payment can change. */
+  updateQuote(id, { category, amountPaise, note, expiresAt, service, customer, businessName }) {
+    this.db.execute(`
+      UPDATE oc_quotes SET category = ?, amount_paise = ?, note = ?, expires_at = ?, service = ?, customer_name = ?,
+        customer_email = ?, customer_phone = ?, business_name = ?, updated_at = ?
+      WHERE id = ? AND status = 'APPROVED' AND session_id IS NULL
+    `, [category, amountPaise, note, expiresAt, service, customer?.name ?? null, customer?.email ?? null,
+      customer?.phone ?? null, businessName, new Date().toISOString(), id]);
+    return this.quote(id);
+  }
+
+  /** Only to undo a quotation that was created in the same request and could not be used. */
+  deleteQuote(id) {
+    this.db.execute("DELETE FROM oc_quotes WHERE id = ? AND session_id IS NULL AND status = 'APPROVED'", [id]);
+  }
+
+  setQuoteStatus(id, status, sessionId = null) {
+    this.db.execute('UPDATE oc_quotes SET status = ?, session_id = COALESCE(?, session_id), updated_at = ? WHERE id = ?',
+      [status, sessionId, new Date().toISOString(), id]);
   }
 
   quote(id) {

@@ -2,7 +2,8 @@
 import { PaymentStatus, safeEqual, getAdminToken, getObserverToken } from '@youpi/common';
 import { HttpServer } from '../server.js';
 import { phaseOf, integrationStatus, paymentCode, verificationStatus } from './view.js';
-import { supportDetails } from './routes.js';
+import { ApiError, supportDetails, validatePurchase, createSession, sessionResponse } from './routes.js';
+import crypto from 'node:crypto';
 
 export function registerOcAdminRoutes(server, ctx, config, store, alerts = null) {
   const roleOf = req => {
@@ -23,6 +24,7 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
       customerName: purchase.customer_name,
       customerEmail: purchase.customer_email,
       customerPhone: purchase.customer_phone,
+      quoteId: purchase.quote_id || null,
       businessName: purchase.business_name,
       category: config.catalog.categories[purchase.category]?.label || purchase.category,
       service: purchase.service,
@@ -85,6 +87,37 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
     HttpServer.json(res, 200, { ...summary(ctx.sessionRepo.findById(id), purchase), events, deliveries, statementLines });
   });
 
+  // A receipt exists only for a payment that was verified. It is not a tax invoice: no tax details are invented.
+  server.get('/api/v1/admin/oc/sessions/:id/receipt', async (req, res, { id }) => {
+    const purchase = store.purchase(id);
+    if (!purchase) return HttpServer.json(res, 404, { error: 'Payment not found.' });
+    const session = ctx.sessionRepo.findById(id);
+    if (phaseOf(session, config) !== 'CONFIRMED') {
+      return HttpServer.json(res, 409, { error: 'A receipt is available only after the payment is confirmed.' });
+    }
+    audit(id, 'OC_RECEIPT_VIEWED');
+    const support = supportDetails(ctx, config);
+    HttpServer.json(res, 200, {
+      receiptNumber: paymentCode(session.id).replace(/^OC-/, 'OCR-'),
+      issuedBy: support.brandName,
+      supportEmail: support.email,
+      customerName: purchase.customer_name,
+      businessName: purchase.business_name,
+      customerEmail: purchase.customer_email,
+      purchaseId: purchase.purchase_id,
+      quoteId: purchase.quote_id || null,
+      category: config.catalog.categories[purchase.category]?.label || purchase.category,
+      service: purchase.service,
+      amountPaise: Number(session.amountPaise),
+      currency: session.currency,
+      method: 'UPI',
+      bankReference: session.customerUtr,
+      paidAt: session.updatedAt.toISOString(),
+      gatewayPaymentId: session.id,
+      note: 'Payment receipt. This is not a tax invoice.'
+    });
+  });
+
   function reviewAction(path, run) {
     server.post(`/api/v1/admin/oc/sessions/:id/${path}`, async (req, res, { id }) => {
       const { reason } = await body(req);
@@ -121,6 +154,13 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
     HttpServer.json(res, 200, { queued: Number(result.changes) });
   });
 
+  function alertSummary() {
+    const counts = {};
+    for (const row of ctx.db.query('SELECT status, count(*) AS n FROM oc_bank_alerts GROUP BY status')) counts[row.status] = row.n;
+    const last = ctx.db.queryOne('SELECT max(created_at) AS at FROM oc_bank_alerts');
+    return { counts, lastAlertAt: last?.at || null };
+  }
+
   server.get('/api/v1/admin/oc/gmail', async (req, res) => {
     let health = null;
     if (config.gmail.mode === 'auto') {
@@ -131,7 +171,8 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
           const h = await r.json();
           health = {
             state: h.lifecycleState, reason: h.degradedReason, connected: h.oauthConfigured,
-            lastPollAt: h.lastPollAt, connectedEmail: h.connectedEmail
+            lastPollAt: h.lastPollAt, lastSuccessfulPollAt: h.lastSuccessfulPollAt || null, lastPollError: h.lastPollError || null,
+            connectedEmail: h.connectedEmail, processing: h.oc || null
           };
         }
       } catch { /* observer not running */ }
@@ -140,7 +181,10 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
       mode: config.gmail.mode,
       allowedSenders: config.gmail.allowedSenders,
       observer: health,
-      alerts: alerts ? alerts.list() : []
+      alerts: alerts ? alerts.list() : [],
+      summary: alertSummary(),
+      reviewQueue: ctx.db.queryOne(`SELECT count(*) AS n FROM payment_sessions s JOIN oc_purchases p ON p.session_id = s.id
+        WHERE s.status = 'MANUAL_REVIEW' AND s.manual_review_reason IS NOT NULL`).n
     });
   });
 
@@ -185,6 +229,17 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
       support: supportDetails(ctx, config),
       receivingAccount: account(),
       webhookUrl: config.webhookUrl,
+      // Read-only on purpose: these change money handling, so they are set in .env by whoever runs the server.
+      operations: {
+        environment: config.environment,
+        payWindowMinutes: config.payWindowMinutes,
+        referenceGraceMinutes: config.referenceGraceMinutes,
+        linkTtlHours: config.linkTtlHours,
+        maxAmountPaise: config.maxAmountPaise,
+        gmailMode: config.gmail.mode,
+        gmailAllowedSenders: config.gmail.allowedSenders,
+        returnOrigins: config.returnOrigins
+      },
       prices: config.catalog.categories
     });
   });
@@ -209,27 +264,198 @@ export function registerOcAdminRoutes(server, ctx, config, store, alerts = null)
     HttpServer.json(res, 200, { support: supportDetails(ctx, config) });
   });
 
-  server.get('/api/v1/admin/oc/quotes', async (req, res) => {
-    HttpServer.json(res, 200, { items: store.quotes() });
-  });
+  // ---- Creating payments and checkout links (administrator only) ----
+  const adminOnly = (req, res) => {
+    if (roleOf(req) === 'admin') return true;
+    HttpServer.json(res, 403, { error: 'Administrator access is required.' });
+    return false;
+  };
+  const fail = (res, error) => {
+    if (error instanceof ApiError) return HttpServer.json(res, error.status, { error: error.message, code: error.code });
+    throw error;
+  };
+  const plain = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
+  const defaultReturnUrl = () => `${config.returnOrigins[0]}/`;
 
-  server.post('/api/v1/admin/oc/quotes', async (req, res) => {
-    const input = await body(req);
+  /** Optional customer block for quotations. Either all three fields are valid or none are given. */
+  function cleanCustomer(input) {
+    const c = input && typeof input === 'object' ? input : {};
+    if (!c.name && !c.email && !c.phone) return null;
+    const name = plain(c.name, 80);
+    const email = plain(c.email, 120).toLowerCase();
+    const phone = plain(c.phone, 20).replace(/[\s()-]/g, '');
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\+?\d{8,15}$/.test(phone)) {
+      throw new ApiError(400, 'INVALID_FIELD', 'Customer needs a name, a valid email and a valid phone number.');
+    }
+    return { name, email, phone };
+  }
+
+  function quoteFields(input) {
     const days = input.validDays === undefined ? 7 : input.validDays;
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{3,39}$/.test(input.purchaseId || '')
         || !Object.hasOwn(config.catalog.categories, input.category || '')
         || !Number.isSafeInteger(input.amountPaise) || input.amountPaise <= 0 || input.amountPaise > config.maxAmountPaise
         || !Number.isInteger(days) || days < 1 || days > 90) {
-      return HttpServer.json(res, 400, { error: 'Give a valid purchaseId, category, amountPaise and validDays (1-90).' });
+      throw new ApiError(400, 'INVALID_FIELD', 'Give a valid purchaseId, category, amountPaise and validDays (1-90).');
     }
-    const quote = store.createQuote({
-      purchaseId: input.purchaseId,
-      category: input.category,
-      amountPaise: input.amountPaise,
-      note: String(input.note || '').slice(0, 200),
-      expiresAt: new Date(Date.now() + days * 86_400_000).toISOString()
-    });
-    audit(quote.id, 'OC_QUOTE_CREATED', { purchaseId: quote.purchase_id, amountPaise: quote.amount_paise }, 'QUOTE');
-    HttpServer.json(res, 201, quote);
+    const service = plain(input.service, 120) || null;
+    if (service && /\bfree\b.*\bconsult|\bconsultation\b/i.test(service)) {
+      throw new ApiError(400, 'CONSULTATION_NOT_PAYABLE', 'Consultations are free and cannot be charged.');
+    }
+    return {
+      purchaseId: input.purchaseId, category: input.category, amountPaise: input.amountPaise,
+      note: plain(input.note, 200), expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+      service, customer: cleanCustomer(input.customer), businessName: plain(input.businessName, 120) || null
+    };
+  }
+
+  /** The one path that turns admin input into a payment. Prices are checked exactly as for the website. */
+  function makePayment({ purchaseId, category, service, amountPaise, customer, businessName, quoteId, returnUrl }) {
+    const entry = Object.hasOwn(config.catalog.categories, category) ? config.catalog.categories[category] : null;
+    let autoQuote = null;
+    let useQuote = quoteId || null;
+    const id = purchaseId || `OC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const amount = amountPaise === undefined || amountPaise === null ? entry?.amountPaise : amountPaise;
+    try {
+      // A price that is not the catalogue price is an approved custom price: record it as a quotation.
+      if (!useQuote && entry && amount !== entry.amountPaise) {
+        autoQuote = store.createQuote({
+          ...quoteFields({ purchaseId: id, category, amountPaise: amount, note: 'Custom price entered by an administrator', validDays: 7, service, customer, businessName })
+        });
+        useQuote = autoQuote.id;
+      }
+      const input = validatePurchase({
+        purchaseId: id, currency: 'INR', amountPaise: amount, category, service, quoteId: useQuote, customer, businessName,
+        returnUrl: returnUrl || defaultReturnUrl()
+      }, { config, store });
+      const { session, purchase, created } = createSession(ctx, config, store, input);
+      if (useQuote) store.setQuoteStatus(useQuote, 'CONVERTED', session.id);
+      if (created) audit(session.id, 'OC_ADMIN_PAYMENT_CREATED', { purchaseId: id, amountPaise: amount, quoteId: useQuote });
+      return { session, purchase, created };
+    } catch (error) {
+      if (autoQuote) store.deleteQuote(autoQuote.id);
+      throw error;
+    }
+  }
+
+  const created = (session, purchase, wasCreated) => ({
+    ...summary(session, purchase),
+    ...sessionResponse(ctx, config, session, purchase),
+    isNew: wasCreated
+  });
+
+  server.post('/api/v1/admin/oc/payments', async (req, res) => {
+    if (!adminOnly(req, res)) return;
+    try {
+      const input = await body(req);
+      const { session, purchase, created: isNew } = makePayment({
+        purchaseId: plain(input.purchaseId, 40) || null,
+        category: plain(input.category, 60), service: plain(input.service, 120),
+        amountPaise: input.amountPaise, customer: input.customer || {}, businessName: plain(input.businessName, 120) || null,
+        quoteId: plain(input.quoteId, 60) || null
+      });
+      HttpServer.json(res, isNew ? 201 : 200, created(session, purchase, isNew));
+    } catch (error) { fail(res, error); }
+  });
+
+  // A fresh link for an existing payment (the link is a bearer token: administrators only, and it is audited).
+  server.get('/api/v1/admin/oc/sessions/:id/link', async (req, res, { id }) => {
+    if (!adminOnly(req, res)) return;
+    const purchase = store.purchase(id);
+    if (!purchase) return HttpServer.json(res, 404, { error: 'Payment not found.' });
+    const session = ctx.sessionRepo.findById(id);
+    const { checkoutUrl, checkoutUrlExpiresAt } = sessionResponse(ctx, config, session, purchase);
+    audit(id, 'OC_CHECKOUT_LINK_ISSUED');
+    HttpServer.json(res, 200, { checkoutUrl, checkoutUrlExpiresAt, status: summary(session, purchase).status });
+  });
+
+  // ---- Quotations ----
+  const quoteView = quote => {
+    const sessionId = quote.session_id;
+    const purchase = sessionId && store.purchase(sessionId);
+    const session = purchase && ctx.sessionRepo.findById(sessionId);
+    return {
+      ...quote,
+      payment: session ? { id: session.id, purchaseId: purchase.purchase_id, status: summary(session, purchase).status } : null
+    };
+  };
+
+  server.get('/api/v1/admin/oc/quotes', async (req, res) => {
+    HttpServer.json(res, 200, { items: store.quotes().map(quoteView) });
+  });
+
+  server.get('/api/v1/admin/oc/quotes/:id', async (req, res, { id }) => {
+    const quote = store.quote(id);
+    if (!quote) return HttpServer.json(res, 404, { error: 'Quotation not found.' });
+    const events = ctx.db.query(`SELECT action, actor_type AS actor, details, created_at AS at FROM audit_logs
+      WHERE entity_id = ? ORDER BY created_at, rowid`, [id]);
+    HttpServer.json(res, 200, { ...quoteView(quote), events });
+  });
+
+  server.post('/api/v1/admin/oc/quotes', async (req, res) => {
+    if (!adminOnly(req, res)) return;
+    try {
+      const fields = quoteFields(await body(req));
+      const quote = store.createQuote(fields);
+      audit(quote.id, 'OC_QUOTE_CREATED', { purchaseId: quote.purchase_id, amountPaise: quote.amount_paise }, 'QUOTE');
+      HttpServer.json(res, 201, quoteView(quote));
+    } catch (error) { fail(res, error); }
+  });
+
+  server.post('/api/v1/admin/oc/quotes/:id', async (req, res, { id }) => {
+    if (!adminOnly(req, res)) return;
+    try {
+      const existing = store.quote(id);
+      if (!existing) return HttpServer.json(res, 404, { error: 'Quotation not found.' });
+      if (existing.status !== 'APPROVED' || existing.session_id) {
+        return HttpServer.json(res, 409, { error: 'Only a quotation that has not become a payment can be edited.' });
+      }
+      const input = await body(req);
+      // The purchase ID is what the website quotes against, so it cannot change.
+      const fields = quoteFields({ ...input, purchaseId: existing.purchase_id });
+      const quote = store.updateQuote(id, fields);
+      audit(id, 'OC_QUOTE_UPDATED', { amountPaise: quote.amount_paise, category: quote.category }, 'QUOTE');
+      HttpServer.json(res, 200, quoteView(quote));
+    } catch (error) { fail(res, error); }
+  });
+
+  server.post('/api/v1/admin/oc/quotes/:id/cancel', async (req, res, { id }) => {
+    if (!adminOnly(req, res)) return;
+    const quote = store.quote(id);
+    if (!quote) return HttpServer.json(res, 404, { error: 'Quotation not found.' });
+    if (quote.status !== 'APPROVED' || quote.session_id) {
+      return HttpServer.json(res, 409, { error: 'Only a quotation that has not become a payment can be cancelled.' });
+    }
+    store.setQuoteStatus(id, 'CANCELLED');
+    audit(id, 'OC_QUOTE_CANCELLED', {}, 'QUOTE');
+    HttpServer.json(res, 200, quoteView(store.quote(id)));
+  });
+
+  // Turns an approved quotation into a payment and returns its checkout link. Repeating it returns the same payment.
+  server.post('/api/v1/admin/oc/quotes/:id/convert', async (req, res, { id }) => {
+    if (!adminOnly(req, res)) return;
+    try {
+      const quote = store.quote(id);
+      if (!quote) return HttpServer.json(res, 404, { error: 'Quotation not found.' });
+      if (!['APPROVED', 'CONVERTED'].includes(quote.status)) {
+        return HttpServer.json(res, 409, { error: 'This quotation was cancelled.' });
+      }
+      if (Date.parse(quote.expires_at) <= Date.now()) {
+        return HttpServer.json(res, 409, { error: 'This quotation has expired. Create a new one.' });
+      }
+      const input = await body(req);
+      const given = cleanCustomer(input.customer);
+      const customer = given || (quote.customer_email ? { name: quote.customer_name, email: quote.customer_email, phone: quote.customer_phone } : null);
+      const service = plain(input.service, 120) || quote.service;
+      if (!customer || !service) {
+        return HttpServer.json(res, 400, { error: 'Add the customer details and the service first, on the quotation or in this request.' });
+      }
+      const { session, purchase, created: isNew } = makePayment({
+        purchaseId: quote.purchase_id, category: quote.category, service, amountPaise: quote.amount_paise,
+        customer, businessName: plain(input.businessName, 120) || quote.business_name, quoteId: quote.id
+      });
+      audit(id, 'OC_QUOTE_CONVERTED', { sessionId: session.id }, 'QUOTE');
+      HttpServer.json(res, isNew ? 201 : 200, created(session, purchase, isNew));
+    } catch (error) { fail(res, error); }
   });
 }

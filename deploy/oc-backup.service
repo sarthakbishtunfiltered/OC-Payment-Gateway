@@ -1,0 +1,15 @@
+[Unit]
+Description=Official Creations gateway database backup
+
+[Service]
+Type=oneshot
+User=ocgw
+Group=ocgw
+WorkingDirectory=/opt/oc-gateway/current
+EnvironmentFile=/opt/oc-gateway/.env
+ExecStart=/usr/bin/node scripts/oc-backup.js
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/oc-gateway/data /opt/oc-gateway/backups

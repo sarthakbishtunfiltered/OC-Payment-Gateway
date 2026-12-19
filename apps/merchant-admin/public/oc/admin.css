@@ -43,3 +43,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
   table.responsive td { border: 0; padding: 3px 0; display: flex; justify-content: space-between; gap: 12px; text-align: right; overflow-wrap: anywhere; }
   table.responsive td::before { content: attr(data-label); color: var(--muted); text-align: left; }
 }
+
+.facts { margin: 8px 0 16px; }
+@media print {
+  body > *:not(dialog), .no-print { display: none !important; }
+  dialog { position: static; border: 0; box-shadow: none; max-width: none; width: auto; }
+  dialog::backdrop { display: none; }
+}

@@ -46,6 +46,73 @@ function table(headings, rows, empty) {
     el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map((cell, i) => el('td', { 'data-label': headings[i] }, cell)))))));
 }
 
+const toPaise = text => {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(String(text).trim());
+  return match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : null;
+};
+const rupees = paise => (paise / 100).toFixed(2).replace(/\.00$/, '');
+
+/** A checkout link is a bearer link: show it once, copyable, to the administrator only. */
+function linkPanel(url) {
+  const box = el('input', { id: 'checkout-link', readOnly: true, value: url });
+  const copy = el('button', { type: 'button', className: 'btn small', text: 'Copy link' });
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(url); copy.textContent = 'Copied'; } catch { box.select(); copy.textContent = 'Press Ctrl+C to copy'; }
+  });
+  const open = el('a', { className: 'btn quiet small', href: url, target: '_blank', rel: 'noopener noreferrer', text: 'Open checkout' });
+  return el('div', { className: 'stack' }, field('Checkout link (share it with the customer)', box), el('div', { className: 'row' }, copy, open));
+}
+
+async function showLink(title, url, extra = []) {
+  const dialog = $('detail');
+  const close = el('button', { type: 'button', className: 'btn small', text: 'Close' });
+  close.addEventListener('click', () => { dialog.close(); show(tab); });
+  dialog.replaceChildren(el('h2', { text: title }), ...extra, linkPanel(url), el('div', { className: 'row' }, close));
+  if (!dialog.open) dialog.showModal();
+}
+
+async function createPayment() {
+  const data = await api('oc/settings');
+  const dialog = $('detail');
+  const input = (id, extra = {}) => el('input', { id, required: true, ...extra });
+  const name = input('cp-name', { maxLength: 80, autocomplete: 'off' });
+  const email = input('cp-email', { type: 'email', maxLength: 120, autocomplete: 'off' });
+  const phone = input('cp-phone', { type: 'tel', maxLength: 20, autocomplete: 'off' });
+  const business = input('cp-business', { required: false, maxLength: 120 });
+  const service = input('cp-service', { maxLength: 120 });
+  const category = el('select', { id: 'cp-category' }, ...Object.entries(data.prices).map(([value, p]) => el('option', { value, text: `${p.label} (${money(p.amountPaise)})` })));
+  const amount = input('cp-amount', { inputMode: 'decimal' });
+  const hint = el('p', { className: 'hint' });
+  const error = el('p', { className: 'error', role: 'alert' });
+  const sync = () => {
+    amount.value = rupees(data.prices[category.value].amountPaise);
+    hint.textContent = 'Currency: INR. Change the amount only for an agreed custom price; it is recorded as a quotation.';
+  };
+  category.addEventListener('change', sync);
+  sync();
+  const submit = el('button', { className: 'btn', type: 'submit', text: 'Create payment' });
+  const cancel = el('button', { type: 'button', className: 'btn quiet', text: 'Cancel' });
+  cancel.addEventListener('click', () => dialog.close());
+  const form = el('form', { className: 'stack' }, el('h2', { text: 'Create payment' }),
+    field('Customer name', name), field('Customer email', email), field('Customer phone', phone), field('Business name (optional)', business),
+    field('Category', category), field('Service', service), field('Amount in rupees', amount), hint, error,
+    el('div', { className: 'row' }, submit, cancel));
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const paise = toPaise(amount.value);
+    if (paise === null || paise <= 0) { error.textContent = 'Enter the amount like 1499 or 1499.50.'; return; }
+    submit.disabled = true;
+    error.textContent = '';
+    try {
+      const made = await api('oc/payments', { category: category.value, service: service.value.trim(), amountPaise: paise,
+        businessName: business.value.trim(), customer: { name: name.value.trim(), email: email.value.trim(), phone: phone.value.trim() } });
+      await showLink('Payment created', made.checkoutUrl, [el('p', { text: `${made.purchaseId} · ${money(made.amountPaise)}${made.quoteId ? ` · quotation ${made.quoteId}` : ''}` })]);
+    } catch (err) { error.textContent = err.message; submit.disabled = false; }
+  });
+  dialog.replaceChildren(form);
+  dialog.showModal();
+}
+
 async function payments() {
   const search = el('input', { id: 'q', type: 'search', placeholder: 'Purchase ID, email, phone or UTR' });
   const filter = el('select', { id: 'status' }, ...[
@@ -75,8 +142,42 @@ async function payments() {
   filter.addEventListener('change', load);
   const refresh = el('button', { type: 'button', className: 'btn quiet', text: 'Refresh' });
   refresh.addEventListener('click', load);
-  $('view').replaceChildren(counts, el('div', { className: 'filters' }, field('Search', search), field('Status', filter), refresh), list);
+  const add = role === 'admin' ? el('button', { type: 'button', className: 'btn', text: 'Create payment' }) : '';
+  if (add) add.addEventListener('click', () => createPayment().catch(err => notice(err.message, true)));
+  $('view').replaceChildren(counts, el('div', { className: 'filters' }, field('Search', search), field('Status', filter), refresh, add), list);
   await load();
+}
+
+async function showReceipt(id) {
+  const r = await api(`oc/sessions/${id}/receipt`);
+  const dialog = $('detail');
+  const row = (label, value) => [el('dt', { text: label }), el('dd', { text: value || '—' })];
+  const print = el('button', { type: 'button', className: 'btn small', text: 'Print or save as PDF' });
+  print.addEventListener('click', () => window.print());
+  const close = el('button', { type: 'button', className: 'btn small quiet', text: 'Close' });
+  close.addEventListener('click', () => dialog.close());
+  dialog.replaceChildren(
+    el('div', { className: 'receipt' }, el('h2', { text: `${r.issuedBy}: payment receipt` }), el('p', { text: r.receiptNumber }),
+      el('dl', {}, ...row('Received from', r.customerName), ...row('Business', r.businessName), ...row('Email', r.customerEmail),
+        ...row('Purchase ID', r.purchaseId), ...row('Quotation', r.quoteId), ...row('Category', r.category), ...row('Service', r.service),
+        ...row('Amount paid', `${money(r.amountPaise)} ${r.currency}`), ...row('Method', r.method), ...row('Bank reference (UTR)', r.bankReference),
+        ...row('Paid on', when(r.paidAt)), ...row('Payment ID', r.gatewayPaymentId)),
+      el('p', { text: r.note }), el('p', { text: `Questions: ${r.supportEmail}` })),
+    el('div', { className: 'row no-print' }, print, close));
+}
+
+function linkButton(id, dialog) {
+  const button = el('button', { type: 'button', className: 'btn small quiet', text: 'Get checkout link' });
+  button.addEventListener('click', async () => {
+    try { await showLink('Checkout link', (await api(`oc/sessions/${id}/link`)).checkoutUrl); } catch (err) { window.alert(err.message); }
+  });
+  return button;
+}
+
+function receiptButton(id) {
+  const button = el('button', { type: 'button', className: 'btn small quiet', text: 'Receipt' });
+  button.addEventListener('click', () => showReceipt(id).catch(err => window.alert(err.message)));
+  return button;
 }
 
 async function detail(id) {
@@ -106,7 +207,7 @@ async function detail(id) {
       ...row('Amount', money(item.amountPaise)), ...row('Service', `${item.service} (${item.category})`),
       ...row('Customer', item.customerName), ...row('Business', item.businessName),
       ...row('Email', item.customerEmail), ...row('Phone', item.customerPhone),
-      ...row('Payment ref', item.paymentCode), ...row('UTR', item.reference), ...row('Gateway ID', item.id),
+      ...row('Quotation', item.quoteId), ...row('Payment ref', item.paymentCode), ...row('UTR', item.reference), ...row('Gateway ID', item.id),
       ...row('Review reason', item.reviewReason), ...row('Created', when(item.createdAt)),
       ...row('UTR sent', when(item.referenceSubmittedAt)), ...row('Updated', when(item.updatedAt))),
     el('h3', { text: 'History' }),
@@ -118,6 +219,8 @@ async function detail(id) {
     el('div', { className: 'row' },
       role === 'admin' && pending && act('Hold for review', 'hold'),
       role === 'admin' && pending && act('Reject', 'reject', 'Reject this payment? Check the bank account first. Rejection is final.'),
+      item.status === 'CONFIRMED' && receiptButton(item.id),
+      role === 'admin' && ['AWAITING_PAYMENT', 'PENDING_VERIFICATION', 'UNDER_REVIEW'].includes(item.status) && linkButton(item.id, dialog),
       role === 'admin' && act('Resend webhooks', 'resend-webhooks'),
       close));
   dialog.showModal();
@@ -138,12 +241,26 @@ async function statement() {
             : !obs.connected ? 'Gmail is not connected yet. Set up Google first (docs/oc/GMAIL.md), then press Connect Gmail.'
               : obs.state === 'ACTIVE' ? `Reading alerts from ${obs.connectedEmail || 'the connected mailbox'}. Last check: ${obs.lastPollAt || 'not yet'}.`
                 : `Gmail reader is ${obs.state}${obs.reason ? ` (${obs.reason})` : ''}.` }),
-        el('p', { text: `Trusted sender: ${gmail.allowedSenders.join(', ')}. A payment confirms automatically when an authenticated alert carries the same UTR and amount inside the payment window.` }),
+        el('p', { text: `Trusted sender: ${gmail.allowedSenders.join(', ')}. A payment confirms automatically when an authenticated alert matches its amount, its payer UPI ID and the payment window (or the UTR the customer typed).` }),
+        el('dl', { className: 'facts' },
+          ...[['Last successful check', obs && obs.lastSuccessfulPollAt ? when(obs.lastSuccessfulPollAt) : 'not yet'],
+            ['Last problem', obs && obs.lastPollError ? obs.lastPollError : 'none'],
+            ['Last alert received', gmail.summary.lastAlertAt ? when(gmail.summary.lastAlertAt) : 'none yet'],
+            ['Matched', gmail.summary.counts.MATCHED || 0], ['Waiting for a payment', gmail.summary.counts.RECEIVED || 0],
+            ['Held for review', gmail.summary.counts.HELD || 0], ['Duplicates', (gmail.summary.counts.DUPLICATE || 0) + (gmail.summary.counts.CONFLICT || 0)],
+            ['Payments under review', gmail.reviewQueue]].flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: String(v) })])),
         role === 'admin' ? el('button', { className: 'btn', type: 'button', text: obs && obs.connected ? 'Reconnect Gmail' : 'Connect Gmail', onclick: async () => {
           try { window.open((await api('oc/gmail/connect', {})).authUrl, '_blank', 'noopener'); } catch (err) { alert(err.message); }
         } }) : '',
-        table(['Received', 'Amount', 'UTR', 'Status', 'Why'], gmail.alerts.map(a =>
-          [a.receivedAt, money(a.amountPaise), a.utr, a.status, a.reason || '—']), 'No alerts yet.')));
+        el('h3', { text: 'Alerts' }),
+        table(['Received', 'Amount', 'UTR', 'Payer', 'Status', 'Why'], gmail.alerts.map(a =>
+          [when(a.receivedAt), money(a.amountPaise), a.utr, a.payerHint || '—', a.status, a.reason || '—']), 'No alerts yet.'),
+        el('h3', { text: 'Emails looked at since the reader started' }),
+        obs && obs.processing
+          ? el('div', { className: 'stack' },
+            el('p', { text: `Sent to the gateway: ${obs.processing.counts.USED || 0}. Skipped: ${obs.processing.counts.IGNORED || 0}. Failed to send: ${obs.processing.counts.GATEWAY_ERROR || 0}. (A skipped mail was not from the trusted sender, did not pass Gmail’s sender check, or did not read as one clear credit. Nothing is guessed.)` }),
+            table(['When', 'Result', 'Reason', 'Mail'], obs.processing.recent.map(r => [when(r.at), r.outcome.replace(/_/g, ' ').toLowerCase(), r.reason, r.ref]), 'Nothing yet.'))
+          : el('p', { text: 'Not available while the reader is not running.' })));
   const file = el('input', { id: 'csv', type: 'file', accept: '.csv,text/csv', required: true });
   const result = el('div');
   const form = el('form', { className: 'card stack' },
@@ -165,29 +282,67 @@ async function statement() {
         [l.bookedOn, money(l.amountPaise), l.utr || '—', l.matchStatus, l.matchReason || '—']), 'Nothing to look at.'))));
 }
 
-async function quotes() {
+async function quotes(editing = null) {
   const [data, settings] = [await api('oc/quotes'), await api('oc/settings')];
-  const purchase = el('input', { id: 'qp', required: true });
+  const q = editing || {};
+  const input = (id, value, extra = {}) => el('input', { id, value: value ?? '', ...extra });
+  const purchase = input('qp', q.purchase_id, { required: true, disabled: Boolean(editing), maxLength: 40 });
   const category = el('select', { id: 'qc' }, ...Object.entries(settings.prices).map(([value, p]) => el('option', { value, text: p.label })));
-  const amount = el('input', { id: 'qa', inputMode: 'decimal', required: true });
-  const days = el('input', { id: 'qd', type: 'number', min: 1, max: 90, value: 7 });
-  const form = el('form', { className: 'card' }, el('h2', { text: 'Approve a custom price' }),
+  if (q.category) category.value = q.category;
+  const amount = input('qa', q.amount_paise ? rupees(q.amount_paise) : '', { inputMode: 'decimal', required: true });
+  const days = input('qd', 7, { type: 'number', min: 1, max: 90 });
+  const service = input('qs', q.service, { maxLength: 120 });
+  const name = input('qn', q.customer_name, { maxLength: 80 });
+  const email = input('qe', q.customer_email, { type: 'email', maxLength: 120 });
+  const phone = input('qh', q.customer_phone, { type: 'tel', maxLength: 20 });
+  const business = input('qb', q.business_name, { maxLength: 120 });
+  const note = input('qt', q.note, { maxLength: 200 });
+  const cancelEdit = editing ? el('button', { type: 'button', className: 'btn quiet', text: 'Stop editing', onclick: () => quotes() }) : '';
+  const form = el('form', { className: 'card stack' }, el('h2', { text: editing ? `Edit ${q.id}` : 'Approve a custom price' }),
     field('Purchase ID from the website', purchase), field('Category', category), field('Amount in rupees', amount), field('Valid for (days)', days),
-    el('button', { className: 'btn', type: 'submit', text: 'Create quotation' }));
+    field('Service (needed to make a payment)', service), field('Customer name (optional)', name), field('Customer email', email),
+    field('Customer phone', phone), field('Business name (optional)', business), field('Note (optional)', note),
+    el('div', { className: 'row' }, el('button', { className: 'btn', type: 'submit', text: editing ? 'Save changes' : 'Create quotation' }), cancelEdit));
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(amount.value.trim());
-    if (!match) return notice('Enter the amount like 1499 or 1499.50.', true);
+    const paise = toPaise(amount.value);
+    if (paise === null) return notice('Enter the amount like 1499 or 1499.50.', true);
+    const hasCustomer = name.value.trim() || email.value.trim() || phone.value.trim();
+    const payload = { purchaseId: purchase.value.trim(), category: category.value, amountPaise: paise, validDays: Number(days.value),
+      service: service.value.trim(), businessName: business.value.trim(), note: note.value.trim(),
+      customer: hasCustomer ? { name: name.value.trim(), email: email.value.trim(), phone: phone.value.trim() } : undefined };
     try {
-      const quote = await api('oc/quotes', { purchaseId: purchase.value.trim(), category: category.value,
-        amountPaise: Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')), validDays: Number(days.value) });
-      notice(`Quotation created: ${quote.id}. The website sends this as quoteId.`);
+      const saved = await api(editing ? `oc/quotes/${q.id}` : 'oc/quotes', payload);
       await quotes();
+      notice(editing ? `Saved ${saved.id}.` : `Quotation created: ${saved.id}. Make a payment from it below, or the website sends this as quoteId.`);
     } catch (err) { notice(err.message, true); }
   });
+  const act = (label, run) => {
+    const button = el('button', { type: 'button', className: 'btn quiet small', text: label });
+    button.addEventListener('click', async () => { try { await run(); } catch (err) { notice(err.message, true); } });
+    return button;
+  };
+  const actions = quote => {
+    if (role !== 'admin') return '—';
+    const free = quote.status === 'APPROVED' && !quote.session_id;
+    return el('div', { className: 'row' },
+      free && act('Edit', () => quotes(quote)),
+      quote.status !== 'CANCELLED' && act(quote.payment ? 'Get link' : 'Create payment link', async () => {
+        const made = quote.payment ? await api(`oc/sessions/${quote.payment.id}/link`) : await api(`oc/quotes/${quote.id}/convert`, {});
+        await showLink('Checkout link', made.checkoutUrl, [el('p', { text: `${quote.purchase_id} · ${money(quote.amount_paise)}` })]);
+      }),
+      free && act('Cancel', async () => {
+        if (!window.confirm(`Cancel quotation ${quote.id}? The website will no longer be able to use it.`)) return;
+        await api(`oc/quotes/${quote.id}/cancel`, {});
+        notice('Quotation cancelled.');
+        await quotes();
+      }));
+  };
   $('view').replaceChildren(el('div', { className: 'stack' }, role === 'admin' ? form : '',
-    el('div', { className: 'card' }, table(['Quote ID', 'Purchase', 'Amount', 'Expires'],
-      data.items.map(q => [q.id, q.purchase_id, money(q.amount_paise), when(q.expires_at)]), 'No quotations yet.'))));
+    el('div', { className: 'card' }, table(['Quote ID', 'Purchase', 'Amount', 'Status', 'Customer', 'Expires', 'Payment', ''],
+      data.items.map(item => [item.id, item.purchase_id, money(item.amount_paise), pill(item.status || 'APPROVED'),
+        item.customer_name ? `${item.customer_name} (${item.customer_email})` : '—', when(item.expires_at),
+        item.payment ? `${item.payment.status.replace(/_/g, ' ').toLowerCase()}` : '—', actions(item)]), 'No quotations yet.'))));
 }
 
 async function settings() {
@@ -228,7 +383,19 @@ async function settings() {
     el('div', { className: 'card' }, el('h2', { text: 'Prices' }),
       table(['Category', 'Price'], Object.values(data.prices).map(p => [p.label, money(p.amountPaise)]), ''),
       el('p', { text: 'Change these in config/oc-catalog.json and restart.' }),
-      el('p', { text: `Webhook: ${data.webhookUrl || 'not configured'}` }))));
+      el('p', { text: `Webhook: ${data.webhookUrl || 'not configured'}` })),
+    el('div', { className: 'card' }, el('h2', { text: 'Verification and operations' }),
+      el('p', { text: 'Read-only here on purpose: these decide how money is checked, so they are changed in the .env file on the server and need a restart.' }),
+      table(['Setting', 'Value', 'Changed with'], [
+        ['Environment', data.operations.environment, 'OC_ENVIRONMENT'],
+        ['Gmail verification', data.operations.gmailMode === 'auto' ? 'On' : 'Off', 'OC_GMAIL_RECONCILE'],
+        ['Trusted alert senders', data.operations.gmailAllowedSenders.join(', ') || '—', 'OC_GMAIL_ALLOWED_SENDERS'],
+        ['Time to pay', `${data.operations.payWindowMinutes} minutes`, 'OC_PAY_WINDOW_MINUTES'],
+        ['Extra time to send a UTR', `${data.operations.referenceGraceMinutes} minutes`, 'OC_REFERENCE_GRACE_MINUTES'],
+        ['Checkout link lifetime', `${data.operations.linkTtlHours} hours`, 'OC_LINK_TTL_HOURS'],
+        ['Largest payment', money(data.operations.maxAmountPaise), 'OC_MAX_AMOUNT_PAISE'],
+        ['Allowed return sites', data.operations.returnOrigins.join(', '), 'OC_ALLOWED_RETURN_ORIGINS']
+      ], ''))));
 }
 
 const VIEWS = { payments, statement, quotes, settings };
